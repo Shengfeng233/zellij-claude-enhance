@@ -20,6 +20,25 @@
 
 set -euo pipefail
 
+# The resurrection hook (zellij-resurrect-hook.sh) launches this script in the
+# background on EVERY command discovery, i.e. many times per second across
+# sessions and panes. Without a guard that is a fork bomb: each instance loops
+# over all session layouts forking a pgrep per session. flock-protect so only
+# one instance does the work. The hook passes --if-idle: its duplicates exit
+# at once, which is safe because the work is idempotent and the next run picks
+# up anything skipped. Other callers (the dispatcher before a new server reads
+# saved layouts, the installer) wait for the running instance instead.
+# The lock lives next to the caches it guards, so the hook (server env) and
+# the dispatcher (user shell) agree on it even when their TMPDIR differs.
+lock_dir="${XDG_CACHE_HOME:-$HOME/.cache}/zellij"
+mkdir -p "$lock_dir"
+exec 9>"$lock_dir/.zellij-fix-statusbar.lock"
+if [[ "${1:-}" == --if-idle ]]; then
+    flock -n 9 || exit 0
+else
+    flock -w 60 9 || { echo "zellij-fix-statusbar.sh: another run holds the lock, skipped" >&2; exit 0; }
+fi
+
 shopt -s nullglob
 
 fixed=0
