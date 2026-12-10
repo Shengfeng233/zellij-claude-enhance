@@ -80,7 +80,7 @@ On claude versions without the sessions registry, the watcher falls back to a `~
 
 ### Codex: session ID capture
 
-Codex doesn't support `--session-id`, so `codex-zellij` captures the session ID from `~/.codex/session_index.jsonl` after Codex starts. The wrapper enables `--no-alt-screen` for interactive sessions and keeps Codex's normal rich rendering. Zellij must be at least 0.44.1 to retain this history; the tested release is 0.45.1.
+Codex doesn't support `--session-id`, so `codex-zellij` captures the session ID after Codex starts: from the new rollout file under `~/.codex/sessions/` whose recorded cwd is the pane's, or, without that tree, from `~/.codex/session_index.jsonl` / `~/.codex/history.jsonl`. The wrapper enables `--no-alt-screen` for interactive sessions and keeps Codex's normal rich rendering. Zellij must be at least 0.44.1 to retain this history; the tested releases are 0.45.1 and 0.46.1.
 
 ### Claude: Ctrl+Y hot reboot
 
@@ -260,7 +260,7 @@ Recovery flow:
 codex-zellij --full-auto
   → re-exec: codex-zellij --zellij-marker <uuid> --full-auto
   → child:   codex --no-alt-screen --full-auto
-  → watcher: captures session ID from ~/.codex/session_index.jsonl
+  → watcher: captures session ID from the new rollout file for this cwd
   → crash → reattach → wrapper reads marker → codex resume <session-id> --no-alt-screen
 ```
 
