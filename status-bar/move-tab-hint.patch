@@ -1,65 +1,65 @@
-diff --git a/default-plugins/status-bar/src/main.rs b/default-plugins/status-bar/src/main.rs
-index f12da1c..dbcc9db 100644
---- a/default-plugins/status-bar/src/main.rs
-+++ b/default-plugins/status-bar/src/main.rs
-@@ -238,6 +238,12 @@ impl ZellijPlugin for State {
-             .map(|c| c == "true")
-             .unwrap_or(false);
-         set_selectable(false);
+diff --git a/default-plugins/bars/src/main.rs b/default-plugins/bars/src/main.rs
+index 5c5c044..2a9a6e2 100644
+--- a/default-plugins/bars/src/main.rs
++++ b/default-plugins/bars/src/main.rs
+@@ -226,6 +226,17 @@ impl State {
+ }
+ 
+ impl ZellijSharedPlugin for State {
++    fn load(&mut self, _configuration: BTreeMap<String, String>) {
 +        // zellij-improve: loaded from a file: URL, so ask for what the built-in
-+        // gets implicitly. The installer pre-grants this in permissions.kdl.
++        // gets implicitly (status-bar role: state, clicks, read_config). The
++        // installer pre-grants these in permissions.kdl.
 +        request_permission(&[
 +            PermissionType::ReadApplicationState,
 +            PermissionType::ChangeApplicationState,
++            PermissionType::RunActionsAsUser,
++            PermissionType::Reconfigure,
 +        ]);
-         subscribe(&[
-             EventType::ModeUpdate,
-             EventType::TabUpdate,
-diff --git a/default-plugins/status-bar/src/one_line_ui.rs b/default-plugins/status-bar/src/one_line_ui.rs
-index 63d3a78..4429c5a 100644
---- a/default-plugins/status-bar/src/one_line_ui.rs
-+++ b/default-plugins/status-bar/src/one_line_ui.rs
-@@ -968,6 +968,9 @@ fn secondary_keybinds(
++    }
+     fn slot_added(&mut self, slot: Slot) {
+         let role = Role::from_configuration(&slot.configuration);
+         if slot.kind == SlotKind::Pane && role != Role::ModeHints {
+diff --git a/default-plugins/bars/src/status_bar/one_line_ui.rs b/default-plugins/bars/src/status_bar/one_line_ui.rs
+index 7117785..a6ab2d0 100644
+--- a/default-plugins/bars/src/status_bar/one_line_ui.rs
++++ b/default-plugins/bars/src/status_bar/one_line_ui.rs
+@@ -970,6 +970,9 @@ fn secondary_keybinds(help: &ModeInfo, tab_info: Option<&TabInfo>, max_len: usiz
          .collect(),
      );
      let no_common_modifier = common_modifiers.is_empty();
 +    // zellij-improve: advertise MoveTab (stock Alt i / Alt o) after the other
 +    // shortcuts. It is dropped before any upstream shortcut is.
 +    let move_tab_info = move_tab_shortcut(help, &move_tab_keys(binds), &common_modifiers);
+     let hint_line = |new_pane_text: &str, focus_text: &str| -> LinePart {
+         let mut line = LinePart::default();
+         if no_common_modifier {
+@@ -1056,12 +1059,20 @@ fn secondary_keybinds(help: &ModeInfo, tab_info: Option<&TabInfo>, max_len: usiz
+         line
+     };
  
-     if no_common_modifier {
-         let new_pane_start = secondary_info.len;
-@@ -1100,9 +1103,14 @@ fn secondary_keybinds(
-         floating_range = ribbon_range(floating_start, secondary_info.len);
-     }
- 
+-    let secondary_info = hint_line("New Pane", "Change Focus");
 -    if secondary_info.len <= max_len {
 +    // zellij-improve: prefer the short labels plus Move Tab over the long
 +    // labels without it; otherwise behave exactly as upstream.
++    let mut secondary_info = hint_line("New Pane", "Change Focus");
 +    if secondary_info.len + move_tab_info.len <= max_len {
 +        secondary_info.append(&move_tab_info);
-         return (secondary_info, new_pane_range, floating_range);
+         return secondary_info;
      }
-+    let long_line = (secondary_info.len <= max_len)
-+        .then(|| (secondary_info, new_pane_range, floating_range));
-     let mut short_line = LinePart::default();
-     if no_common_modifier {
-         let new_pane_start = short_line.len;
-@@ -1234,7 +1242,12 @@ fn secondary_keybinds(
-         }
-         floating_range = ribbon_range(floating_start, short_line.len);
-     }
+-    let short_line = hint_line("New", "Focus");
 -    if short_line.len <= max_len {
++    let mut short_line = hint_line("New", "Focus");
 +    if short_line.len + move_tab_info.len <= max_len {
 +        short_line.append(&move_tab_info);
-+        (short_line, new_pane_range, floating_range)
-+    } else if let Some(long_line) = long_line {
-+        long_line
++        short_line
++    } else if secondary_info.len <= max_len {
++        secondary_info
 +    } else if short_line.len <= max_len {
-         (short_line, new_pane_range, floating_range)
+         short_line
      } else if max_len >= 3 {
-         let overflow_text = Text::new(format!("{:>width$}", "...", width = max_len));
-@@ -1257,6 +1270,40 @@ fn secondary_keybinds(
+         let overflow_text = Text::from(format!("{:>width$}", "...", width = max_len));
+@@ -1081,6 +1092,40 @@ fn secondary_keybinds(help: &ModeInfo, tab_info: Option<&TabInfo>, max_len: usiz
      }
  }
  
@@ -94,13 +94,13 @@ index 63d3a78..4429c5a 100644
 +        .iter()
 +        .map(|k| k.strip_common_modifiers(common_modifiers))
 +        .collect();
-+    add_shortcut_with_inline_key(help, "Move Tab", keys, false)
++    add_shortcut_with_inline_key(help, "Move Tab", keys, false, common_modifiers)
 +}
 +
  fn text_as_line_part_with_emphasis(text: String, emphases_index: usize, dimmed: bool) -> LinePart {
+     let text_width = display_width(&text);
      let part = if dimmed {
-         serialize_text(&Text::new(&text).disabled().opaque())
-@@ -1718,6 +1765,8 @@ fn get_keys_and_hints(mi: &ModeInfo) -> Vec<(String, String, Vec<KeyWithModifier
+@@ -1592,6 +1637,8 @@ fn get_keys_and_hints(mi: &ModeInfo) -> Vec<(String, String, Vec<KeyWithModifier
              first_pane_unblock_condition: None,
          }, TO_NORMAL])),
          (s("Change focus"), s("Move"), focus_keys),
@@ -109,7 +109,7 @@ index 63d3a78..4429c5a 100644
          (s("Close"), s("Close"), single_action_key(&km, &[A::CloseTab, TO_NORMAL])),
          (s("Rename"), s("Rename"),
              single_action_key(&km, &[A::SwitchToMode{input_mode: IM::RenameTab}, A::TabNameInput{input: vec![0]}])),
-@@ -1752,6 +1801,8 @@ fn get_keys_and_hints(mi: &ModeInfo) -> Vec<(String, String, Vec<KeyWithModifier
+@@ -1630,6 +1677,8 @@ fn get_keys_and_hints(mi: &ModeInfo) -> Vec<(String, String, Vec<KeyWithModifier
          (s("Switch Location"), s("Move"), action_key_group(&km, &[
              &[Action::MovePane{direction: Some(Dir::Left)}], &[Action::MovePane{direction: Some(Dir::Down)}],
              &[Action::MovePane{direction: Some(Dir::Up)}], &[Action::MovePane{direction: Some(Dir::Right)}]])),

@@ -86,6 +86,80 @@ class StatusBarSwitchTests(unittest.TestCase):
         self.assertEqual(fixed.count(PATCHED), 2)
 
 
+def bars(role, indent=8):
+    """A bar as Zellij 0.46 serializes it: the shared plugin plus its role."""
+    pad = ' ' * indent
+    return (
+        f'{pad}pane size=1 borderless=true {{\n'
+        f'{pad}    plugin location="zellij:bars" {{\n'
+        f'{pad}        role "{role}"\n'
+        f'{pad}    }}\n'
+        f'{pad}}}\n'
+    )
+
+
+SERIALIZED_PATCHED = (
+    '        pane size=1 borderless=true {\n'
+    f'            plugin location="file:{STATUS_BAR}" {{\n'
+    '                role "status-bar"\n'
+    '            }\n'
+    '        }\n'
+)
+
+
+class BarsPluginTests(unittest.TestCase):
+    """Zellij 0.46 saves bars as zellij:bars with a role."""
+
+    def session(self, root_cwd, status_bar=None):
+        status = status_bar or bars('status-bar')
+        root = f'    cwd "{root_cwd}"\n' if root_cwd else ''
+        return (
+            'layout {\n' + root
+            + '    tab name="Project" {\n' + bars('tab-bar')
+            + '        pane cwd="home/user/project"\n' + status + '    }\n'
+            + '    new_tab_template {\n' + bars('tab-bar') + '        pane\n'
+            + status + '    }\n}\n'
+        )
+
+    def test_common_root_is_removed(self):
+        fixed = repair(self.session('/'))
+        self.assertNotIn('    cwd "/"', fixed)
+        self.assertIn('cwd="/home/user/project"', fixed)
+        self.assertEqual(repair(fixed), fixed)
+
+    def test_respelling_alone_leaves_the_file_unchanged(self):
+        original = self.session('/home/user')
+        self.assertEqual(repair(original), original)
+
+    def test_stock_bar_switches_to_patched_with_role(self):
+        fixed = repair(self.session('/home/user'), STATUS_BAR)
+        self.assertEqual(fixed.count(f'{PATCHED} {{ role "status-bar"; }}'), 2)
+        self.assertNotIn('role "status-bar"\n', fixed)
+        self.assertEqual(fixed.count('tab-bar'), 2)
+
+    def test_serialized_patched_bar_is_left_alone(self):
+        original = self.session('/home/user', SERIALIZED_PATCHED)
+        self.assertEqual(repair(original, STATUS_BAR), original)
+        stock = repair(original)
+        self.assertNotIn(STATUS_BAR, stock)
+        self.assertEqual(stock.count('location="zellij:status-bar"'), 2)
+
+    def test_patched_bar_without_role_gets_one(self):
+        # Saved by Zellij 0.45, whose patched bar was a status bar on its own.
+        old = '        pane size=1 borderless=true { plugin %s; }\n' % PATCHED
+        fixed = repair(self.session('/home/user', old), STATUS_BAR)
+        self.assertEqual(fixed.count(f'{PATCHED} {{ role "status-bar"; }}'), 2)
+
+    def test_status_bar_with_settings_is_custom(self):
+        custom = (
+            '        pane size=1 borderless=true {\n'
+            '            plugin location="zellij:status-bar" { classic "true"; }\n'
+            '        }\n'
+        )
+        original = self.session('/home/user', custom)
+        self.assertEqual(repair(original, STATUS_BAR), original)
+
+
 class StatusBarGrantTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()

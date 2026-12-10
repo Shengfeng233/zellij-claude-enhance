@@ -92,7 +92,7 @@ Sometimes you need to restart Claude without losing your conversation — for ex
 Zellij pane ↔ claude-zellij-pty.py (PTY proxy) ↔ Claude child process
 ```
 
-When you press **Ctrl+Y**:
+When you press **Ctrl+Y** (the raw byte, or `ESC [ 121 ; 5 u`, which Zellij 0.46 sends once Claude enables the kitty keyboard protocol):
 
 1. The proxy sends SIGTERM to the running Claude child process
 2. It reads the current session ID from the marker file (which the `/resume` watcher keeps up to date)
@@ -184,7 +184,7 @@ The layout's status bar also lists **Move Tab** (`Alt+i` / `Alt+o`), which Zelli
 | `pane_frame_style` | `"full"` | Keep full pane boundaries, spacing, and scroll-position display |
 
 5. Removes the obsolete managed scroll-shortcut block from earlier installations. The scrolling fix is in the upgraded Zellij terminal parser.
-6. With `--with-layout`: installs `statusbar-fixed.kdl` and sets `default_layout "statusbar-fixed"` so every new session keeps the status bar pinned. When new sessions run Zellij 0.45.x it also installs the status bar with the Move Tab hint to `~/.local/share/zellij-improve/plugins/status-bar.wasm`, points the layout at it and grants it its permissions; `--stock-status-bar` or any other Zellij version keeps the built-in bar
+6. With `--with-layout`: installs `statusbar-fixed.kdl` and sets `default_layout "statusbar-fixed"` so every new session keeps the status bar pinned. When new sessions run Zellij 0.46.x it also installs the status bar with the Move Tab hint to `~/.local/share/zellij-improve/plugins/status-bar.wasm`, points the layout at it and grants it its permissions; `--stock-status-bar` or any other Zellij version keeps the built-in bar
 7. Installs `zellij-color-env.sh` and sources it from the wrappers and existing Bash/Zsh rc files (backed up first). It repairs automation-inherited color settings only in interactive Zellij panes.
 
 The installer **will not** silently overwrite an existing `post_command_discovery_hook`. If a conflict is detected, it aborts with a clear error.
@@ -315,7 +315,7 @@ codex exec "one-shot"              # non-interactive, nothing to resume
 
 In resurrected sessions, the status bar sometimes jumps into the middle of the screen (or into a pane stack) when you open/close panes or cycle swap layouts, leaving an empty one-line pane at the bottom.
 
-Root cause (zellij ≤ 0.43.x): session serialization writes live plugin panes with canonical URLs (`zellij:status-bar`) but swap-layout slots with the unprefixed alias (`status-bar`). After resurrection, swap-layout application matches plugin panes to slots **by location string** — the mismatch makes the bars count as regular panes, and the next swap (manual `Alt+[`/`Alt+]`, or automatic on pane open/close) sweeps the status bar into the tiled grid.
+Root cause (zellij ≤ 0.43.x; 0.45.1 and 0.46.1 match slots by plugin identity and are not affected): session serialization writes live plugin panes with canonical URLs (`zellij:status-bar`) but swap-layout slots with the unprefixed alias (`status-bar`). After resurrection, swap-layout application matches plugin panes to slots **by location string** — the mismatch makes the bars count as regular panes, and the next swap (manual `Alt+[`/`Alt+]`, or automatic on pane open/close) sweeps the status bar into the tiled grid.
 
 ### The fix (two parts)
 
@@ -334,7 +334,7 @@ Sessions that are currently running cannot be healed in place (the server rewrit
 
 ### Move Tab hint
 
-Zellij binds `Alt+i` / `Alt+o` to move the current tab left / right, but its status bar never mentions it: the hint list is compiled into the built-in plugin. `status-bar/` holds a patched build of that plugin (Zellij 0.45.1 plus `move-tab-hint.patch`) that adds:
+Zellij binds `Alt+i` / `Alt+o` to move the current tab left / right, but its status bar never mentions it: the hint list is compiled into the built-in plugin. `status-bar/` holds a patched build of that plugin (Zellij 0.46.1 plus `move-tab-hint.patch`) that adds:
 
 | Mode | Hint |
 |---|---|
@@ -344,7 +344,7 @@ Zellij binds `Alt+i` / `Alt+o` to move the current tab left / right, but its sta
 
 The keys come from your keybindings, so a rebound `MoveTab` is shown as bound. In normal mode the hint is the first to go when the line is short: the bar uses short labels (`New`, `Focus`) to keep it, and below about 165 columns with several panes Zellij already replaces the whole `Alt` group with `...`. Tab mode shows it at any width.
 
-Built-in plugins load from inside the Zellij binary, so the layout loads this one as `file:/home/<you>/.local/share/zellij-improve/plugins/status-bar.wasm`. The absolute URL serializes unchanged, so the bar stays pinned across resurrection as with `zellij:`. A `file:` plugin needs permission to read the session state; a prompt in a one-row, unfocused pane could not be answered, so `zellij-fix-statusbar.sh` pre-grants it in `~/.cache/zellij/permissions.kdl` (it runs before every new server via `~/.local/bin/zellij`) and switches dead sessions' saved bars to the installed one, or back to `zellij:status-bar` when it is removed.
+Built-in plugins load from inside the Zellij binary, so the layout loads this one as `file:/home/<you>/.local/share/zellij-improve/plugins/status-bar.wasm`. Since 0.46 the tab, status and compact bars are one plugin (`zellij:bars`) that picks its bar from a `role` setting, so the layout gives the copy `{ role "status-bar"; }`; without it the copy draws a tab bar. The absolute URL and the role serialize unchanged, so the bar stays pinned across resurrection as with `zellij:`. A `file:` plugin needs permissions that built-ins get implicitly (session state, running clicked actions, reading the config); a prompt in a one-row, unfocused pane could not be answered, so `zellij-fix-statusbar.sh` pre-grants it in `~/.cache/zellij/permissions.kdl` (it runs before every new server via `~/.local/bin/zellij`) and switches dead sessions' saved bars to the installed one (adding the role to bars saved by 0.45), or back to `zellij:status-bar` when it is removed.
 
 Running sessions keep the bar they started with; new sessions, and sessions resurrected later, get the hint. The plugin is tied to the Zellij release series it was built for; after changing `upgrade-zellij.sh`'s version, set `status-bar/ZELLIJ_VERSION` and rebuild:
 
@@ -437,7 +437,7 @@ zellij attach test-recovery
 | `zellij-fix-statusbar.sh` | `~/.local/bin/zellij-fix-statusbar.sh` | Heals serialized session layouts so status bars survive resurrection |
 | `zellij-layout-repair.py` | `~/.local/bin/zellij-layout-repair.py` | Repairs stock new-tab templates and serialized common-root cwd, with backups |
 | `statusbar-fixed.kdl` | `~/.config/zellij/layouts/statusbar-fixed.kdl` | Layout with pinned status bar (resurrection-safe plugin URLs) |
-| `status-bar/status-bar.wasm` | `~/.local/share/zellij-improve/plugins/status-bar.wasm` | Zellij 0.45.1 status bar plus the Move Tab hint (`--with-layout`) |
+| `status-bar/status-bar.wasm` | `~/.local/share/zellij-improve/plugins/status-bar.wasm` | Zellij 0.46.1 bars plugin plus the Move Tab hint, used as the status bar (`--with-layout`) |
 | `status-bar/move-tab-hint.patch`, `build.sh`, `ZELLIJ_VERSION` | *(run from repo)* | Source patch and reproducible build of that plugin |
 | `upgrade-zellij.sh` | *(run from repo)* | Verified Zellij release installer; retains old servers |
 | `zellij-dispatch` | `~/.local/bin/zellij` | Routes CLI commands to the active server version |
@@ -512,10 +512,12 @@ Use **Zellij 0.44.1 or newer** with Codex's normal rendering. Zellij 0.43.1 drop
 history scrolled out of partial DEC scroll regions. The [upstream fix shipped in
 0.44.1](https://github.com/zellij-org/zellij/releases/tag/v0.44.1). The verified
 combination here is Zellij **0.45.1** and Codex **0.153.4**: rich formatting,
-folded tool output, and normal wheel/trackpad scrolling all work.
+folded tool output, and normal wheel/trackpad scrolling all work. Zellij
+**0.46.1** keeps the same history from partial scroll regions (synthetic test:
+300 of 300 lines, against 18 in 0.43.1).
 
 ```bash
-./upgrade-zellij.sh   # installs pinned, SHA-256 verified Zellij 0.45.1
+./upgrade-zellij.sh   # installs pinned, SHA-256 verified Zellij 0.46.1
 ./install.sh          # installs recovery wrappers without forcing raw output
 ```
 
@@ -542,6 +544,12 @@ them. Versioned Zellij releases have separate session discovery/cache namespaces
 copying a layout does not transfer running processes. Retain the original
 session while checking the new one.
 
+From 0.45.1 to 0.46.1 nothing needs migrating: both use the
+`contract_version_1` namespace, the 0.46.1 client lists and attaches to running
+0.45.1 servers, and dead 0.45.1 sessions resurrect under 0.46.1 (the fixer
+gives their saved patched status bar its role first). Running servers stay on
+0.45.1 until they exit.
+
 If an earlier workaround enabled raw mode, change the existing setting in
 `~/.codex/config.toml` to `raw_output_mode = false` under `[tui]`. Raw mode expands
 tool/code output and is **not** the desired default. Remove any explicit
@@ -556,7 +564,7 @@ remains Zellij's tab-mode shortcut unless Zellij is locked.
 
 Validation must use actual multi-screen conversation history, including folded
 tool output. Shell output printed before Codex starts cannot catch this bug.
-With Zellij 0.45.1, `zellij action dump-screen --full` prints the history (use
+With Zellij 0.45.1 and later, `zellij action dump-screen --full` prints the history (use
 `--path FILE` to save it). In 0.43.1 the output path is a positional argument.
 The tested rich conversation retained over 1,200 lines and wheel scrolling
 reached older text without enabling raw mode.
@@ -569,7 +577,7 @@ Zellij**, then check the version:
 
 ```bash
 hash -r
-zellij --version        # expected: 0.45.1
+zellij --version        # expected: 0.46.1
 ```
 
 Inside an old running session the dispatcher deliberately reports/uses that

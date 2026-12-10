@@ -2,8 +2,8 @@
 # Install the tested upstream scrollback fix without stopping existing servers.
 set -euo pipefail
 
-VERSION=0.45.1
-SHA256=40bcc2e03f5d5ae8e054e39f676081fe12ab70871506996ba595834c3718eefc
+VERSION=0.46.1
+SHA256=1633211357c236053b51d1ae6415c23f7ff71aaae8e087315e499ceca1b17fa4
 ASSET=zellij-x86_64-unknown-linux-musl.tar.gz
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT="$HOME/.local/share/zellij-improve"

@@ -36,12 +36,14 @@ if [[ -f "$status_bar" ]]; then
 fi
 
 for layout_file in "$cache_dir"/*/session_info/*/session-layout.kdl; do
-    session_name="$(basename "$(dirname "$layout_file")")"
+    # The cache directory is named like the server's socket: the session name
+    # up to 0.45, a hash of it since 0.46. Either way it matches the server.
+    socket_name="$(basename "$(dirname "$layout_file")")"
     cache_version="$(basename "$(dirname "$(dirname "$(dirname "$layout_file")")")")"
 
     # Skip sessions whose server is alive ([r] avoids matching ourselves)
     # Old/new Zellij versions can have independent sessions with the same name.
-    server_suffix="$(python3 -c 'import re, sys; print(re.escape(sys.argv[1]))' "/$cache_version/$session_name")"
+    server_suffix="$(python3 -c 'import re, sys; print(re.escape(sys.argv[1]))' "/$cache_version/$socket_name")"
     if pgrep -f "zellij --serve[r] .*${server_suffix}\$" > /dev/null 2>&1; then
         skipped_live=$((skipped_live + 1))
         continue

@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import pty
+import re
 import select
 import signal
 import fcntl
@@ -14,7 +15,41 @@ import termios
 import tty
 
 
-REBOOT_KEY = b"\x19"  # Ctrl+Y
+REBOOT_KEY = 0x19  # Ctrl+Y
+
+# Zellij (0.46+) sends keys in the kitty keyboard protocol (CSI u) to a pane
+# whose program asked for it, so Ctrl+Y can arrive as ESC [ 121 ; 5 u instead
+# of the raw byte. Same matching as ssh-zellij.
+CSI_U_RE = re.compile(rb"\x1b\[(\d+)(?::\d*)*(?:;(\d+)(?::(\d))?)?(?:;[\d:]*)?u")
+MODIFY_OTHER_KEYS_RE = re.compile(rb"\x1b\[27;(\d+);(\d+)~")
+# Pop the kitty keyboard mode a killed Claude may have left pushed.
+KITTY_KEYBOARD_POP = b"\x1b[<u"
+
+
+def ctrl_only(modifiers: int) -> bool:
+    # Kitty encodes modifiers as 1 + bits; caps lock (64) and num lock (128)
+    # do not change which key was meant.
+    return (modifiers - 1) & ~(64 | 128) == 4
+
+
+def find_key(data: bytes, code: int) -> tuple[int, int] | None:
+    """Locate Ctrl+<key> in terminal input; return its (start, end) or None."""
+    hits = []
+    raw = data.find(bytes([code]))
+    if raw >= 0:
+        hits.append((raw, raw + 1))
+    point = ord(chr(code + 0x40).lower())
+    for match in CSI_U_RE.finditer(data):
+        modifiers = int(match.group(2) or 1)
+        # Press or repeat; a release (event 3) is not a new key press.
+        if int(match.group(1)) == point and ctrl_only(modifiers) and match.group(3) in (None, b"1", b"2"):
+            hits.append(match.span())
+            break
+    for match in MODIFY_OTHER_KEYS_RE.finditer(data):
+        if int(match.group(2)) == point and ctrl_only(int(match.group(1))):
+            hits.append(match.span())
+            break
+    return min(hits) if hits else None
 
 
 def get_winsize(fd: int) -> bytes | None:
@@ -138,14 +173,15 @@ def main() -> int:
                     terminate_child(pid)
                     return 0
 
-                reboot_index = data.find(REBOOT_KEY)
-                if reboot_index != -1:
-                    prefix = data[:reboot_index]
+                reboot_key = find_key(data, REBOOT_KEY)
+                if reboot_key is not None:
+                    prefix = data[: reboot_key[0]]
                     if prefix:
                         os.write(master_fd, prefix)
                     terminate_child(pid)
                     restore_tty(stdin_fd, old_tty)
                     clear_zellij_pane()
+                    os.write(stdout_fd, KITTY_KEYBOARD_POP)
                     os.write(stdout_fd, b"\r\n[claude-zellij] rebooting current Claude session...\r\n")
                     os.execv(wrapper, [wrapper, "--zellij-marker", marker, *wrapper_args])
 

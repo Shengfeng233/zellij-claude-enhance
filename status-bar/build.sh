@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
-# Rebuild status-bar.wasm: Zellij's stock status bar plus the Move Tab hint.
+# Rebuild status-bar.wasm: Zellij's stock bars plugin (tab, status and compact
+# bar in one shared plugin since 0.46) plus the Move Tab hint.
 #
 # Fetches the Zellij release named in ZELLIJ_VERSION, applies
 # move-tab-hint.patch and builds the plugin with the Rust toolchain that
@@ -23,6 +24,6 @@ export RUSTUP_HOME="$work/rustup" CARGO_HOME="$work/cargo" RUSTUP_TOOLCHAIN="$to
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --quiet \
     --no-modify-path --profile minimal --default-toolchain "$toolchain" --target wasm32-wasip1
 
-(cd "$work/zellij/default-plugins/status-bar" && "$CARGO_HOME/bin/cargo" build --release --locked)
-install -m 644 "$work/zellij/target/wasm32-wasip1/release/status-bar.wasm" "$HERE/status-bar.wasm"
+(cd "$work/zellij/default-plugins/bars" && "$CARGO_HOME/bin/cargo" build --release --locked)
+install -m 644 "$work/zellij/target/wasm32-wasip1/release/bars.wasm" "$HERE/status-bar.wasm"
 echo "Built $HERE/status-bar.wasm for Zellij $VERSION"

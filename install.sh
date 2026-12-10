@@ -251,7 +251,8 @@ if $WITH_LAYOUT; then
     echo "Installing statusbar-fixed.kdl -> $LAYOUT_DIR/statusbar-fixed.kdl"
     if [[ -f "$STATUS_BAR_WASM" ]]; then
         # An absolute file: URL serializes unchanged, like the zellij: form.
-        sed "s#location=\"zellij:status-bar\"#location=\"file:$STATUS_BAR_WASM\"#" \
+        # The build is Zellij's combined bars plugin; the role selects the bar.
+        sed "s#location=\"zellij:status-bar\"#location=\"file:$STATUS_BAR_WASM\" { role \"status-bar\"; }#" \
             "$SCRIPT_DIR/statusbar-fixed.kdl" > "$LAYOUT_DIR/statusbar-fixed.kdl"
     else
         cp "$SCRIPT_DIR/statusbar-fixed.kdl" "$LAYOUT_DIR/statusbar-fixed.kdl"
@@ -340,5 +341,5 @@ if [[ -f "$BIN_DIR/ssh-zellij" ]]; then
     echo "Use 'ssh-zellij <host>' instead of 'ssh <host>': Ctrl+Y reconnects a dead or hung pane,"
     echo "and lost connections reconnect automatically."
 fi
-echo "Normal Codex formatting with mouse scrolling requires Zellij >= 0.44.1 (tested: 0.45.1)."
+echo "Normal Codex formatting with mouse scrolling requires Zellij >= 0.44.1 (tested: 0.46.1)."
 echo "Use ./upgrade-zellij.sh to install the tested release; existing servers must be recreated."

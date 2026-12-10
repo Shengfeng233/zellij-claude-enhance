@@ -12,25 +12,71 @@ import time
 
 # The status bar with the Move Tab hint (status-bar/ in this repository).
 PATCHED_STATUS_BAR = r'location="file:[^"]*/zellij-improve/plugins/status-bar\.wasm"'
-STATUS_BAR_PERMISSIONS = ('ReadApplicationState', 'ChangeApplicationState')
+# Zellij 0.46 merged the tab, status and compact bars into one plugin,
+# zellij:bars, that picks its bar from a "role" setting; the old zellij:<role>
+# names still load it. A file: copy has no such alias and needs the role.
+BAR_ROLES = r'(tab-bar|status-bar|compact-bar)'
+ROLE_ONLY_BLOCK = r'\s*\{\s*role\s+"%s"\s*;?\s*\}'
+STATUS_BAR_PERMISSIONS = (
+    'ReadApplicationState',
+    'ChangeApplicationState',
+    'RunActionsAsUser',
+    'Reconfigure',
+)
 
 
 def repair_layout(text, status_bar=None):
-    """Repair a serialized layout; status_bar selects the patched bar's path."""
+    """Repair a serialized layout; status_bar selects the patched bar's path.
+
+    Returns the text unchanged when the repair would only respell bars
+    (zellij:bars { role "status-bar" } and zellij:status-bar are the same
+    plugin), so files are not rewritten and backed up on every run.
+    """
+    repaired = _repair(text, status_bar)
+    if _bar_spelling_key(repaired) == _bar_spelling_key(text):
+        return text
+    return repaired
+
+
+def _repair(text, status_bar):
     text = re.sub(
-        r'location="(tab-bar|status-bar|compact-bar)"',
+        r'location="%s"' % BAR_ROLES,
         r'location="zellij:\1"',
         text,
     )
     # Repair in the stock spelling, then switch every status bar (live panes
     # and swap-layout slots alike) to the installed one, so the strings match.
-    text = re.sub(PATCHED_STATUS_BAR, 'location="zellij:status-bar"', text)
+    text = re.sub(
+        r'location="zellij:bars"' + ROLE_ONLY_BLOCK % BAR_ROLES,
+        r'location="zellij:\1"',
+        text,
+    )
+    text = re.sub(
+        PATCHED_STATUS_BAR + '(?:' + ROLE_ONLY_BLOCK % 'status-bar' + ')?',
+        'location="zellij:status-bar"',
+        text,
+    )
     text = repair_stock_layout(text)
     if status_bar is not None:
-        text = text.replace(
-            'location="zellij:status-bar"', f'location="file:{status_bar}"'
+        # Bars with their own settings block are custom; leave them alone.
+        text = re.sub(
+            r'location="zellij:status-bar"(?!\s*\{)',
+            lambda _: f'location="file:{status_bar}" {{ role "status-bar"; }}',
+            text,
         )
     return text
+
+
+def _bar_spelling_key(text):
+    """The layout with every spelling of the same bar plugin made equal."""
+    text = re.sub(
+        PATCHED_STATUS_BAR + ROLE_ONLY_BLOCK % 'status-bar', '<patched-status-bar>', text
+    )
+    text = re.sub(
+        r'location="zellij:bars"' + ROLE_ONLY_BLOCK % BAR_ROLES, r'<zellij:\1>', text
+    )
+    text = re.sub(r'location="zellij:%s"' % BAR_ROLES, r'<zellij:\1>', text)
+    return re.sub(r'[\s;]+', ' ', text)
 
 
 def repair_stock_layout(text):
