@@ -12,7 +12,7 @@ hook_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 # Everything is silenced: stdout of this hook IS the resurrected command.
 fixer="$hook_dir/zellij-fix-statusbar.sh"
 if [[ -x "$fixer" ]]; then
-    ("$fixer" >/dev/null 2>&1 &)
+    ("$fixer" --if-idle >/dev/null 2>&1 &)
 fi
 
 print_cmd() {
