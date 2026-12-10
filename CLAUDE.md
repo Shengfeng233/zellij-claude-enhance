@@ -148,5 +148,5 @@ Hard rules enforced by the installer (preserve these if editing):
 - opencode's `session list` omits archived sessions in practice, so id presence == resumable.
 - The opencode-zellij capture watcher polls for ~10 minutes; if the user never sends a message in that window (and opencode only creates the session row on first message), capture fails silently and that pane won't resume after a crash. The watcher prints a stderr notice when it gives up.
 - Two opencode-zellij panes launched in the same CWD within the same poll window can both capture the same (first-minted) session. Known limitation; documented in README troubleshooting.
-- opencode default TUI behavior and session-row creation timing (startup vs first message) must be verified (Task 7) — they determine whether the user must type before a crash for recovery to work.
+- When opencode creates the session row (at startup or with the first message) decides whether a pane must have received a message before a crash to be resumed exactly; with the row created only on the first message, an idle pane falls back to a fresh session.
 - The opencode watcher subshell uses `set +e` (unlike the main wrapper's `set -euo pipefail`) so transient `opencode session list` failures retry instead of killing the watcher. Same pattern as claude-zellij's `_watch_session_registry`.

@@ -75,8 +75,10 @@ sys.exit(0 if any(s.get("id") == target for s in data) else 1)
 '
 }
 
-# newest_session_after <cwd> <launch_ms>: print the newest session id whose
-# directory == <cwd> AND created >= <launch_ms>, or empty if none. Used by the
+# newest_session_after <cwds> <launch_ms>: print the newest session id whose
+# directory is one of <cwds> (newline-separated: the logical and the physical
+# path, which differ in a symlinked directory) AND created >= <launch_ms>, or
+# empty if none. Used by the
 # fresh-path watcher to find the session opencode just minted (and avoid grabbing
 # a pre-existing session in the same CWD from a prior run).
 #
@@ -90,10 +92,10 @@ try:
     data = json.load(sys.stdin)
     if not isinstance(data, list):
         sys.exit(0)
-    cwd = os.environ["OPENCODE_FILTER_CWD"]
+    cwds = os.environ["OPENCODE_FILTER_CWD"].split("\n")
     after = int(os.environ["OPENCODE_AFTER"])
     cands = [s for s in data
-             if s.get("directory") == cwd
+             if s.get("directory") in cwds
              and int(s.get("created", 0) or 0) >= after]
     if cands:
         print(max(cands, key=lambda s: int(s.get("created", 0) or 0))["id"])
@@ -214,6 +216,7 @@ fi
 # "opencode-zellij --zellij-marker <uuid> ..." rather than the child opencode.
 LAUNCH_MS="$(date +%s%3N)"
 CWD="$(pwd)"
+[[ "$(pwd -P)" == "$CWD" ]] || CWD="$CWD"$'\n'"$(pwd -P)"
 start_session_watcher "$MARKER_FILE" "$CWD" "$LAUNCH_MS" "$$"
 
 # Touch the marker file so it exists even before capture completes (the resume
