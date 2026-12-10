@@ -5,7 +5,7 @@
 # Unlike Claude, Codex doesn't support --session-id. This wrapper works around
 # that by:
 #   1. Generating a marker UUID and embedding it in its own command line (re-exec)
-#   2. Capturing the Codex session ID from session_index.jsonl in the background
+#   2. Capturing the Codex session ID from session_index.jsonl or history.jsonl
 #   3. On resurrection, looking up the stored session ID and running codex resume
 #
 # Zellij serializes the pane command. If it discovers "codex-zellij --zellij-marker
@@ -215,24 +215,87 @@ if [[ -f "$MARKER_FILE" ]]; then
 fi
 
 # --- Fresh start: capture session ID in background, then run codex ---
-INDEX_FILE="$HOME/.codex/session_index.jsonl"
-BEFORE="$(wc -l < "$INDEX_FILE" 2>/dev/null || echo 0)"
-TARGET_LINE=$((BEFORE + 1))
+# Codex has written session ids to different places over time:
+#   rollout files: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl,
+#                  whose first line records the session's cwd
+#   older:         ~/.codex/session_index.jsonl  (lines like {"id":"..."})
+#   newer:         ~/.codex/history.jsonl        (lines like {"session_id":"..."},
+#                  written per prompt; 0.163 no longer updates the index)
+# A new rollout file for this pane's working directory is the precise signal:
+# the index files carry no cwd, so two panes starting Codex at once could take
+# each other's id. They are the fallback when there is no rollout tree.
+CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
+INDEX_FILES=(
+    "$CODEX_DIR/session_index.jsonl"
+    "$CODEX_DIR/history.jsonl"
+)
 
-# Background watcher: polls for new session entry and stores the session ID
+extract_session_ids() {
+    local file="$1"
+    [[ -f "$file" ]] || return 0
+    grep -oE '"(session_id|id)":"[^"]*"' "$file" 2>/dev/null \
+        | sed 's/.*":"//; s/"$//' \
+        | LC_ALL=C sort -u || true
+}
+
+# The directory Codex runs in: -C/--cd if given, else ours.
+codex_workdir() {
+    local dir="" arg next=false cd_args
+    mapfile -t cd_args < <(codex_cd_args "$@")
+    for arg in "${cd_args[@]}"; do
+        if $next; then dir="$arg"; next=false; continue; fi
+        case "$arg" in
+            -C|--cd) next=true ;;
+            --cd=*) dir="${arg#--cd=}" ;;
+        esac
+    done
+    (cd "${dir:-.}" 2>/dev/null && pwd -P) || pwd -P
+}
+
+WORKDIR="$(codex_workdir "$@")"
+WATCH_DIR="$(mktemp -d)"
+BEFORE_IDS="$WATCH_DIR/before-ids"
+for f in "${INDEX_FILES[@]}"; do
+    extract_session_ids "$f"
+done | LC_ALL=C sort -u > "$BEFORE_IDS"
+# Sessions whose rollout files already exist: resuming one elsewhere appends
+# to its file, which makes it newer than the stamp without being ours.
+find "$CODEX_DIR/sessions" -name 'rollout-*.jsonl' 2>/dev/null \
+    | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$' \
+    | sed 's/\.jsonl$//' > "$WATCH_DIR/seen" || true
+touch "$WATCH_DIR/stamp"
+WRAPPER_PID=$$
+
+# Background watcher: polls for this pane's new session and stores its id.
+# Codex may create the session only with the first prompt, so keep watching
+# while Codex runs (up to 30 min).
 (
     trap '' INT TERM HUP  # Don't die from signals meant for codex
-    for _ in $(seq 1 120); do
-        CURRENT="$(wc -l < "$INDEX_FILE" 2>/dev/null || echo 0)"
-        if [[ "$CURRENT" -ge "$TARGET_LINE" ]]; then
-            SESSION_ID="$(sed -n "${TARGET_LINE}p" "$INDEX_FILE" 2>/dev/null \
-                | grep -o '"id":"[^"]*"' | head -1 | sed 's/"id":"//;s/"//')"
-            if [[ -n "$SESSION_ID" ]]; then
-                echo "$SESSION_ID" > "$MARKER_FILE"
-            fi
+    trap 'rm -rf "$WATCH_DIR"' EXIT
+    for _ in $(seq 1 1800); do
+        kill -0 "$WRAPPER_PID" 2>/dev/null || break
+        NEW_ID=""
+        if [[ -d "$CODEX_DIR/sessions" ]]; then
+            # Rollout files changed since launch that did not exist before.
+            while IFS= read -r rollout; do
+                [[ -n "$rollout" ]] || continue
+                id="$(basename "$rollout" .jsonl | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || true)"
+                [[ -n "$id" ]] || continue
+                grep -qxF "$id" "$WATCH_DIR/seen" 2>/dev/null && continue
+                if head -n 1 "$rollout" 2>/dev/null | grep -qF "\"cwd\":\"$WORKDIR\""; then
+                    NEW_ID="$id"
+                    break
+                fi
+            done < <(find "$CODEX_DIR/sessions" -name 'rollout-*.jsonl' -newer "$WATCH_DIR/stamp" 2>/dev/null)
+        else
+            NEW_ID="$(for f in "${INDEX_FILES[@]}"; do extract_session_ids "$f"; done \
+                | LC_ALL=C sort -u | LC_ALL=C comm -23 - "$BEFORE_IDS" | head -1 || true)"
+        fi
+        if [[ -n "$NEW_ID" ]]; then
+            echo "$NEW_ID" > "$MARKER_FILE"
             break
         fi
-        sleep 0.5
+        sleep 1
     done
 ) &
 disown
