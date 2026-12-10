@@ -75,7 +75,13 @@ ANSI_RE = re.compile(r"\x1b(?:\[[0-?]*[ -/]*[@-~]|\][^\x07\x1b]*(?:\x07|\x1b\\)|
 
 # Keys in kitty keyboard protocol (CSI u) and xterm modifyOtherKeys encoding.
 # Zellij switches a pane to CSI u when the program in it asks for it.
-CSI_U_RE = re.compile(rb"\x1b\[(\d+)(?::\d*)*(?:;(\d+)(?::(\d))?)?(?:;[\d:]*)?u")
+# Fields: key[:shifted[:base-layout key]][;modifiers[:event]][;text]. With a
+# non-Latin layout, kitty flag 4 reports the base-layout key: Ctrl+Y on the Y
+# key of a Russian layout arrives as ESC[1085::121;5u (issue #4).
+CSI_U_RE = re.compile(
+    rb"\x1b\[(?P<key>\d+)(?::(?P<shifted>\d*)(?::(?P<base>\d+))?)?"
+    rb"(?:;(?P<mods>\d+)(?::(?P<event>\d))?)?(?:;[\d:]*)?u"
+)
 MODIFY_OTHER_KEYS_RE = re.compile(rb"\x1b\[27;(\d+);(\d+)~")
 
 # Undo modes a dead remote program may have left on in the pane: alternate
@@ -123,8 +129,11 @@ def find_key(data: bytes, code: int) -> tuple[int, int] | None:
         hits.append((raw, raw + 1))
     point = ord(chr(code + 0x40).lower())
     for match in CSI_U_RE.finditer(data):
-        modifiers = int(match.group(2) or 1)
-        if int(match.group(1)) == point and ctrl_only(modifiers) and match.group(3) in (None, b"1", b"2"):
+        modifiers = int(match["mods"] or 1)
+        keys = (int(match["key"]), int(match["base"] or 0))
+        # Only a press: a held key's repeats (event 2) would restart it again
+        # and again, and a release (event 3) is not a new key press.
+        if point in keys and ctrl_only(modifiers) and match["event"] in (None, b"1"):
             hits.append(match.span())
             break
     for match in MODIFY_OTHER_KEYS_RE.finditer(data):
@@ -137,7 +146,9 @@ def find_key(data: bytes, code: int) -> tuple[int, int] | None:
 def legacy_keys(data: bytes) -> bytes:
     """Translate CSI u / modifyOtherKeys key events to the bytes a legacy terminal sends."""
 
-    def translate(point: int, modifiers: int, event: bytes | None) -> bytes:
+    def translate(point: int, modifiers: int, event: bytes | None, base: int = 0) -> bytes:
+        if base and ctrl_only(modifiers):  # Ctrl+key on a non-Latin layout
+            point = base
         if event == b"3" or point >= 128:  # key release, or not plain ASCII
             return b""
         if ctrl_only(modifiers) and 0x40 <= ord(chr(point).upper()) <= 0x5F:
@@ -146,7 +157,9 @@ def legacy_keys(data: bytes) -> bytes:
             return bytes([point])
         return b""
 
-    data = CSI_U_RE.sub(lambda m: translate(int(m.group(1)), int(m.group(2) or 1), m.group(3)), data)
+    data = CSI_U_RE.sub(
+        lambda m: translate(int(m["key"]), int(m["mods"] or 1), m["event"], int(m["base"] or 0)), data
+    )
     return MODIFY_OTHER_KEYS_RE.sub(lambda m: translate(int(m.group(2)), int(m.group(1)), None), data)
 
 

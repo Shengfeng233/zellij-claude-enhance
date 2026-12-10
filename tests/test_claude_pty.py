@@ -28,6 +28,13 @@ class KeyTests(unittest.TestCase):
         self.assertEqual(find(b"ab\x1b[121;5u", 0x19), (2, 10))  # kitty keyboard protocol
         self.assertEqual(find(b"\x1b[121;69u", 0x19), (0, 9))  # with caps lock
         self.assertEqual(find(b"\x1b[121;5:1u", 0x19), (0, 10))  # press event
+        # Russian layout, kitty flag 4 reports the base-layout key (issue #4)
+        self.assertEqual(find(b"\x1b[1085::121;5u", 0x19), (0, 14))
+        self.assertEqual(find(b"\x1b[1085:1053:121;5u", 0x19), (0, 18))
+        self.assertIsNone(find(b"\x1b[1085::121u", 0x19))  # no Ctrl
+        self.assertIsNone(find(b"\x1b[121;5:2u", 0x19))  # key repeat
+        self.assertIsNone(find(b"\x1b[121;6u", 0x19))  # Ctrl+Shift+Y
+        self.assertIsNone(find(b"\x1b[121;3u", 0x19))  # Alt+Y
         self.assertEqual(find(b"\x1b[27;5;121~", 0x19), (0, 11))  # xterm modifyOtherKeys
         self.assertIsNone(find(b"\x1b[121;5:3u", 0x19))  # key release
         self.assertIsNone(find(b"\x1b[121;7u", 0x19))  # Ctrl+Alt+Y
@@ -72,6 +79,9 @@ class RebootTests(unittest.TestCase):
 
     def test_raw_ctrl_y_reboots(self):
         self.assertEqual(self.run_proxy(b"\x19"), ["--zellij-marker", "M", "--model", "x"])
+
+    def test_non_latin_layout_ctrl_y_reboots(self):
+        self.assertEqual(self.run_proxy(b"\x1b[1085::121;5u"), ["--zellij-marker", "M", "--model", "x"])
 
     def test_kitty_ctrl_y_reboots(self):
         self.assertEqual(self.run_proxy(b"\x1b[121;5u"), ["--zellij-marker", "M", "--model", "x"])

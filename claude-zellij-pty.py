@@ -20,7 +20,13 @@ REBOOT_KEY = 0x19  # Ctrl+Y
 # Zellij (0.46+) sends keys in the kitty keyboard protocol (CSI u) to a pane
 # whose program asked for it, so Ctrl+Y can arrive as ESC [ 121 ; 5 u instead
 # of the raw byte. Same matching as ssh-zellij.
-CSI_U_RE = re.compile(rb"\x1b\[(\d+)(?::\d*)*(?:;(\d+)(?::(\d))?)?(?:;[\d:]*)?u")
+# Fields: key[:shifted[:base-layout key]][;modifiers[:event]][;text]. With a
+# non-Latin layout, kitty flag 4 reports the base-layout key: Ctrl+Y on the Y
+# key of a Russian layout arrives as ESC[1085::121;5u (issue #4).
+CSI_U_RE = re.compile(
+    rb"\x1b\[(?P<key>\d+)(?::(?P<shifted>\d*)(?::(?P<base>\d+))?)?"
+    rb"(?:;(?P<mods>\d+)(?::(?P<event>\d))?)?(?:;[\d:]*)?u"
+)
 MODIFY_OTHER_KEYS_RE = re.compile(rb"\x1b\[27;(\d+);(\d+)~")
 # Pop the kitty keyboard mode a killed Claude may have left pushed.
 KITTY_KEYBOARD_POP = b"\x1b[<u"
@@ -40,9 +46,11 @@ def find_key(data: bytes, code: int) -> tuple[int, int] | None:
         hits.append((raw, raw + 1))
     point = ord(chr(code + 0x40).lower())
     for match in CSI_U_RE.finditer(data):
-        modifiers = int(match.group(2) or 1)
-        # Press or repeat; a release (event 3) is not a new key press.
-        if int(match.group(1)) == point and ctrl_only(modifiers) and match.group(3) in (None, b"1", b"2"):
+        modifiers = int(match["mods"] or 1)
+        keys = (int(match["key"]), int(match["base"] or 0))
+        # Only a press: a held key's repeats (event 2) would restart it again
+        # and again, and a release (event 3) is not a new key press.
+        if point in keys and ctrl_only(modifiers) and match["event"] in (None, b"1"):
             hits.append(match.span())
             break
     for match in MODIFY_OTHER_KEYS_RE.finditer(data):

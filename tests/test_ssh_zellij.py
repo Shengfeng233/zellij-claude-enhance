@@ -319,6 +319,8 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(find(b"\x1b[121;69u", 0x19), (0, 9))  # with caps lock
         self.assertEqual(find(b"\x1b[27;5;121~", 0x19), (0, 11))  # xterm modifyOtherKeys
         self.assertIsNone(find(b"\x1b[121;5:3u", 0x19))  # key release
+        self.assertIsNone(find(b"\x1b[121;5:2u", 0x19))  # key repeat
+        self.assertEqual(find(b"\x1b[1085::121;5u", 0x19), (0, 14))  # non-Latin layout
         self.assertIsNone(find(b"\x1b[121;7u", 0x19))  # Ctrl+Alt+Y
         self.assertIsNone(find(b"y", 0x19))
 
@@ -326,7 +328,7 @@ class ParsingTests(unittest.TestCase):
         action = ssh_zellij.prompt_action
         for data in (b"\r", b"r", b"\x19", b"\x1b[13u", b"\x1b[121;5u"):
             self.assertEqual(action(data, 0x19), "reconnect", data)
-        for data in (b"q", b"\x03", b"\x04", b"\x1b[99;5u"):
+        for data in (b"q", b"\x03", b"\x04", b"\x1b[99;5u", b"\x1b[1089::99;5u"):
             self.assertEqual(action(data, 0x19), "quit", data)
         self.assertIsNone(action(b"x", 0x19))
 
