@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # install.sh
-# Install Claude/Codex recovery scripts for Zellij session resurrection.
+# Install Claude/Codex/opencode recovery scripts for Zellij session resurrection.
 #
 # Usage:
 #   ./install.sh              Install recovery only
@@ -129,6 +129,14 @@ if command -v ssh &>/dev/null; then
     chmod +x "$BIN_DIR/ssh-zellij"
 else
     echo "Skipping ssh-zellij (ssh not found on PATH)"
+fi
+
+if command -v opencode &>/dev/null; then
+    echo "Installing opencode-zellij -> $BIN_DIR/opencode-zellij"
+    cp "$SCRIPT_DIR/opencode-zellij" "$BIN_DIR/opencode-zellij"
+    chmod +x "$BIN_DIR/opencode-zellij"
+else
+    echo "Skipping opencode-zellij (opencode not found on PATH)"
 fi
 
 echo "Installing zellij-resurrect-hook.sh -> $HOOK_PATH"
@@ -277,6 +285,9 @@ fi
 if [[ -f "$BIN_DIR/codex-zellij" ]] && ! bash -n "$BIN_DIR/codex-zellij"; then
     syntax_ok=false
 fi
+if [[ -f "$BIN_DIR/opencode-zellij" ]] && ! bash -n "$BIN_DIR/opencode-zellij"; then
+    syntax_ok=false
+fi
 # compile() instead of py_compile: the script has no .py suffix, and
 # py_compile would leave an oddly named .pyc in ~/.local/bin/__pycache__.
 if [[ -f "$BIN_DIR/ssh-zellij" ]] && ! python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$BIN_DIR/ssh-zellij"; then
@@ -341,5 +352,6 @@ if [[ -f "$BIN_DIR/ssh-zellij" ]]; then
     echo "Use 'ssh-zellij <host>' instead of 'ssh <host>': Ctrl+Y reconnects a dead or hung pane,"
     echo "and lost connections reconnect automatically."
 fi
+echo "Use 'opencode-zellij' instead of 'opencode' for per-pane session recovery via opencode -s."
 echo "Normal Codex formatting with mouse scrolling requires Zellij >= 0.44.1 (tested: 0.46.1)."
 echo "Use ./upgrade-zellij.sh to install the tested release; existing servers must be recreated."
