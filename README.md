@@ -123,12 +123,14 @@ Zellij pane ↔ ssh-zellij (PTY proxy) ↔ ssh child process
 
 ## Prerequisites
 
+Works on Linux (WSL included) and macOS (Apple silicon and Intel). See [macOS](#macos) for the Mac-specific setup.
+
 - [Zellij](https://zellij.dev/) 0.43+
 - [Claude Code CLI](https://docs.anthropic.com/en/docs/claude-code) (`claude`) and/or [Codex CLI](https://github.com/openai/codex) (`codex`), and/or [opencode](https://opencode.ai/) (`opencode`) — each wrapper is installed only when its CLI is on PATH
 - Python 3 (for the Ctrl+Y PTY proxies)
 - OpenSSH client (`ssh`), only for `ssh-zellij`
-- `uuidgen` (pre-installed on most Linux distributions)
-- Bash 4+
+- `uuidgen` (pre-installed on macOS and most Linux distributions)
+- Bash 3.2+ (the `/bin/bash` that macOS ships is enough)
 
 ## Quick Start
 
@@ -149,6 +151,31 @@ If Zellij crashes or WSL shuts down, just reattach:
 zellij attach <session-name>
 # Every AI pane resumes automatically
 ```
+
+## macOS
+
+Everything works the same on a Mac, with a few setup differences:
+
+1. **Install Zellij.** Either `brew install zellij`, or `./upgrade-zellij.sh`, which installs the tested, checksum-verified Zellij 0.46.1 for Apple silicon or Intel into `~/.local/share/zellij-improve` and puts a `zellij` launcher in `~/.local/bin`.
+2. **Python 3.** The Command Line Tools provide it: `xcode-select --install` (or `brew install python`). The installer checks that `python3` really runs, because without the tools `/usr/bin/python3` is only an installer stub.
+3. **PATH.** macOS uses zsh, so add `~/.local/bin` to `~/.zshrc`, ahead of Homebrew if you use `./upgrade-zellij.sh`:
+
+   ```bash
+   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+   ```
+
+4. **Option as Alt.** Zellij's `Alt` shortcuts (`Alt+[`/`]`, `Alt+i`/`o`, `Alt+n`, ...) need the Option key to send Alt: in Terminal, Settings > Profiles > Keyboard > *Use Option as Meta key*; in iTerm2, Profiles > Keys > *Left Option key: Esc+*. Ghostty, WezTerm, Kitty and Alacritty have similar settings.
+5. **Run `./install.sh`** as on Linux.
+
+Where things live on macOS:
+
+| | Linux / WSL | macOS |
+|---|---|---|
+| Zellij config the installer patches | `~/.config/zellij/` (or `$XDG_CONFIG_HOME/zellij/`) | `~/.config/zellij/` if it exists, else `~/Library/Application Support/org.Zellij-Contributors.Zellij/` if that exists, else `~/.config/zellij/` is created |
+| Zellij cache (saved sessions, plugin permissions) | `~/.cache/zellij/` | `~/Library/Caches/org.Zellij-Contributors.Zellij/` |
+| Wrapper state, plugins, scripts | `~/.local/share/...`, `~/.local/bin/` | same |
+
+`$ZELLIJ_CONFIG_DIR`, when set, wins on both systems, as in Zellij itself. The scripts avoid GNU-only tools (`flock`, `date +%N`, `readlink -f`, `sha256sum`, `/proc`) or fall back to macOS equivalents, and run on bash 3.2.
 
 ## Installation
 
@@ -174,7 +201,7 @@ The layout's status bar also lists **Move Tab** (`Alt+i` / `Alt+o`), which Zelli
    - `ssh-zellij` is only installed if `ssh` is found on PATH
    - `opencode-zellij` is only installed if `opencode` is found on PATH
 2. Normalizes serialized layouts of dead sessions (`zellij-fix-statusbar.sh`) so their status bars survive resurrection
-3. Backs up `~/.config/zellij/config.kdl`
+3. Backs up `config.kdl` in the Zellij config directory (`~/.config/zellij/` unless another one is in use, see [macOS](#macos))
 4. Patches these Zellij config settings:
 
 | Setting | Value | Purpose |
@@ -377,7 +404,7 @@ Zellij binds `Alt+i` / `Alt+o` to move the current tab left / right, but its sta
 
 The keys come from your keybindings, so a rebound `MoveTab` is shown as bound. In normal mode the hint is the first to go when the line is short: the bar uses short labels (`New`, `Focus`) to keep it, and below about 165 columns with several panes Zellij already replaces the whole `Alt` group with `...`. Tab mode shows it at any width.
 
-Built-in plugins load from inside the Zellij binary, so the layout loads this one as `file:/home/<you>/.local/share/zellij-improve/plugins/status-bar.wasm`. Since 0.46 the tab, status and compact bars are one plugin (`zellij:bars`) that picks its bar from a `role` setting, so the layout gives the copy `{ role "status-bar"; }`; without it the copy draws a tab bar. The absolute URL and the role serialize unchanged, so the bar stays pinned across resurrection as with `zellij:`. A `file:` plugin needs permissions that built-ins get implicitly (session state, running clicked actions, reading the config); a prompt in a one-row, unfocused pane could not be answered, so `zellij-fix-statusbar.sh` pre-grants it in `~/.cache/zellij/permissions.kdl` (it runs before every new server via `~/.local/bin/zellij`) and switches dead sessions' saved bars to the installed one (adding the role to bars saved by 0.45), or back to `zellij:status-bar` when it is removed.
+Built-in plugins load from inside the Zellij binary, so the layout loads this one as `file:/home/<you>/.local/share/zellij-improve/plugins/status-bar.wasm`. Since 0.46 the tab, status and compact bars are one plugin (`zellij:bars`) that picks its bar from a `role` setting, so the layout gives the copy `{ role "status-bar"; }`; without it the copy draws a tab bar. The absolute URL and the role serialize unchanged, so the bar stays pinned across resurrection as with `zellij:`. A `file:` plugin needs permissions that built-ins get implicitly (session state, running clicked actions, reading the config); a prompt in a one-row, unfocused pane could not be answered, so `zellij-fix-statusbar.sh` pre-grants it in `permissions.kdl` in Zellij's cache directory (`~/.cache/zellij/`, or `~/Library/Caches/org.Zellij-Contributors.Zellij/` on macOS) (it runs before every new server via `~/.local/bin/zellij`) and switches dead sessions' saved bars to the installed one (adding the role to bars saved by 0.45), or back to `zellij:status-bar` when it is removed.
 
 Running sessions keep the bar they started with; new sessions, and sessions resurrected later, get the hint. The plugin is tied to the Zellij release series it was built for; after changing `upgrade-zellij.sh`'s version, set `status-bar/ZELLIJ_VERSION` and rebuild:
 
@@ -404,7 +431,9 @@ python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' 
 python3 -m unittest discover -s tests -v
 ```
 
-The ssh-zellij tests drive the proxy on a pseudo-terminal with a fake `ssh` on PATH, so they need no network or sshd.
+The ssh-zellij tests drive the proxy on a pseudo-terminal with a fake `ssh` on PATH, so they need no network or sshd. `tests/test_portability.py` covers what differs on macOS (bash 3.2, no `flock`, upper-case `uuidgen`, Zellij's directories).
+
+`tests/ci/smoke.sh` is an end-to-end run against a real Zellij in a scratch HOME: it installs the pinned release and the scripts, runs `claude-zellij` (with a stub `claude`) in a background session, kills that session's server with `kill -9`, resurrects it and checks that the pane comes back as `claude-zellij --zellij-marker <id>`. It uses its own socket directory, so it never touches your sessions. CI runs all of this on Ubuntu and on macOS with the system bash 3.2 and Python 3.9.
 
 ### Hook tests
 
@@ -532,7 +561,7 @@ Run `zellij-fix-statusbar.sh` (heals dead sessions' serialized layouts), and ins
 
 ### The status bar shows `This plugin asks permission to: ...`
 
-The Move Tab status bar lost its grant (for example after `~/.cache/zellij` was cleared). Run `zellij-fix-statusbar.sh` and open a new session; the dispatcher also re-grants it before starting any new server. To go back to Zellij's own bar, run `./install.sh --with-layout --stock-status-bar`.
+The Move Tab status bar lost its grant (for example after Zellij's cache directory, `~/.cache/zellij` or `~/Library/Caches/org.Zellij-Contributors.Zellij`, was cleared). Run `zellij-fix-statusbar.sh` and open a new session; the dispatcher also re-grants it before starting any new server. To go back to Zellij's own bar, run `./install.sh --with-layout --stock-status-bar`.
 
 ### Ctrl+Y does not reboot Claude
 

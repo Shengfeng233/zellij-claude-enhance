@@ -135,6 +135,8 @@ Hard rules enforced by the installer (preserve these if editing):
 
 ## Gotchas
 
+- Everything must keep running on macOS as well as Linux/WSL (CI runs both; macOS with `/bin/bash` 3.2 and `/usr/bin/python3` 3.9). In bash: no `mapfile`/`readarray`, `declare -A`, `${var,,}`, `BASHPID` (use `${BASHPID:-...}`), and expand possibly empty arrays as `${a[@]+"${a[@]}"}` (an empty `"${a[@]}"` is an unbound-variable error under `set -u` before bash 4.4). No GNU-only tools without a fallback: `flock` (python `fcntl.flock` on the inherited fd), `date +%N` (python), `readlink -f`, `sha256sum` (`shasum -a 256`), `sed -i`, `/proc` (`ps -o ppid=`/`ps -o args=`). macOS `uuidgen` prints upper case: always go through `new_uuid`. Zellij's cache is `~/Library/Caches/org.Zellij-Contributors.Zellij` on macOS and its socket directory `$TMPDIR/zellij-<uid>`.
+
 - Bash `!var` inside awk heredocs triggers history expansion. Use `var == 0` style comparisons instead.
 - Claude Code deletes session files after ~30 days (`cleanupPeriodDays`) and never writes a file for a session that received no messages — any stored session ID must be existence-checked (`~/.claude/projects/*/<id>.jsonl`) before building a `--resume` command.
 - `zellij -l <layout> -s <name>` does NOT start a new session in 0.43 — it adds the layout as a tab to an existing session (and errors if it doesn't exist). Use `zellij -n <layout> -s <name>` for tests.

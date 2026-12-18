@@ -29,7 +29,7 @@ mkdir -p "$TMPHOME/.local/share/opencode-zellij/markers" "$TMPSTUBS"
 cat > "$TMPSTUBS/opencode" <<STUB
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "session" && "\${2:-}" == "list" ]]; then
-    now=\$(date +%s%3N)
+    now=\$(python3 -c 'import time; print(int(time.time() * 1000))')
     printf '[{"id":"$CANDIDATE_ID","directory":"$RUN_CWD","created":%s,"updated":%s}]\n' "\$now" "\$now"
     exit 0
 fi
@@ -74,7 +74,7 @@ if [[ "\${1:-}" == "session" && "\${2:-}" == "list" ]]; then
         echo "transient opencode error" >&2
         exit 1
     fi
-    now=\$(date +%s%3N)
+    now=\$(python3 -c 'import time; print(int(time.time() * 1000))')
     printf '[{"id":"$CANDIDATE_ID","directory":"$RUN_CWD","created":%s,"updated":%s}]\n' "\$now" "\$now"
     exit 0
 fi

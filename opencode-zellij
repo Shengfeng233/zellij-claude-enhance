@@ -37,6 +37,11 @@ opencode_flag_takes_value() {
     esac
 }
 
+# macOS uuidgen prints upper case; keep the lower-case form Linux prints.
+new_uuid() {
+    uuidgen | tr '[:upper:]' '[:lower:]'
+}
+
 contains_word() {
     local needle="$1"
     shift
@@ -143,7 +148,9 @@ while [[ $# -gt 0 ]]; do
         shift
     fi
 done
-set -- "${ARGS[@]}"
+# ${a[@]+"${a[@]}"}: an empty array is "unbound" under set -u in bash < 4.4,
+# which includes the bash 3.2 that macOS ships as /bin/bash.
+set -- ${ARGS[@]+"${ARGS[@]}"}
 
 # --- Check for passthrough flags and subcommands ---
 args=("$@")
@@ -158,7 +165,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     fi
 
     for flag in $PASSTHROUGH_FLAGS; do
-        [[ "$arg" == "$flag" ]] && exec opencode "${args[@]}"
+        [[ "$arg" == "$flag" ]] && exec opencode ${args[@]+"${args[@]}"}
     done
 
     case "$arg" in
@@ -183,12 +190,12 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 
 if [[ -n "$first_non_flag" ]] && contains_word "$first_non_flag" "$SUBCOMMANDS"; then
-    exec opencode "${args[@]}"
+    exec opencode ${args[@]+"${args[@]}"}
 fi
 
 # --- First invocation: generate marker and re-exec to embed it ---
 if [[ -z "$MARKER" ]]; then
-    MARKER="$(uuidgen)"
+    MARKER="$(new_uuid)"
     exec "$0" --zellij-marker "$MARKER" "$@"
 fi
 
@@ -214,7 +221,9 @@ fi
 # --- Fresh start: spawn watcher, run opencode as a foreground child ---
 # NOT exec — the wrapper must stay alive as pane leader so Zellij serializes
 # "opencode-zellij --zellij-marker <uuid> ..." rather than the child opencode.
-LAUNCH_MS="$(date +%s%3N)"
+# Milliseconds since the epoch, like opencode's "created". GNU date's %N is
+# not in macOS date, so ask python3 (already required above).
+LAUNCH_MS="$(python3 -c 'import time; print(int(time.time() * 1000))')"
 CWD="$(pwd)"
 [[ "$(pwd -P)" == "$CWD" ]] || CWD="$CWD"$'\n'"$(pwd -P)"
 start_session_watcher "$MARKER_FILE" "$CWD" "$LAUNCH_MS" "$$"
