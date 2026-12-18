@@ -46,13 +46,17 @@ esac
     exit 1
 }
 
-# sha256sum is GNU coreutils; macOS has shasum instead.
+# Compare the archive's SHA-256 with the pinned one. Recent macOS has a BSD
+# sha256sum without GNU's --check/--status, older macOS only shasum, so only
+# the plain "<hash>  <file>" output of either is relied on.
 sha256_check() {
+    local actual
     if command -v sha256sum > /dev/null 2>&1; then
-        printf '%s  %s\n' "$1" "$2" | sha256sum --check --status
+        actual="$(sha256sum "$2" | awk '{print $1}')"
     else
-        printf '%s  %s\n' "$1" "$2" | shasum -a 256 --check --status
+        actual="$(shasum -a 256 "$2" | awk '{print $1}')"
     fi
+    [[ "$actual" == "$1" ]]
 }
 
 tmp="$(mktemp -d)"
