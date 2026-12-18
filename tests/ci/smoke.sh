@@ -5,9 +5,11 @@
 #
 #   1. upgrade-zellij.sh installs the pinned release (checksum, binary runs).
 #   2. install.sh --with-layout patches the config Zellij actually reads.
-#   3. A background session runs claude-zellij (stub claude) in a pane; the
-#      serialized layout must show the wrapper with its lower-case marker,
-#      i.e. the PTY proxy, command discovery and the hook work.
+#   3. claude-zellij (stub claude) is typed into a shell pane, as a user
+#      would; the saved layout must show the wrapper with its lower-case
+#      marker, i.e. the PTY proxy, command discovery and the hook work.
+#      (Zellij runs the hook only for a command running in a shell, not for a
+#      pane started directly with a command, such as `zellij run`.)
 #   4. The status-bar fixer must see that session as running (cache dir and
 #      pgrep pattern), and the dispatcher's server lookup must find the
 #      session's server from inside a pane (/proc on Linux, ps on macOS).
@@ -75,6 +77,8 @@ grep -q "post_command_discovery_hook \"$HOME/.local/bin/zellij-resurrect-hook.sh
     || fail "hook not in $CONFIG"
 # Serialize every second instead of every minute.
 echo 'serialization_interval 1' >> "$CONFIG"
+# Panes run bash: a scratch-HOME zsh would stop at its first-run setup menu.
+echo 'default_shell "bash"' >> "$CONFIG"
 grep -q "status-bar.wasm" "$HOME/.config/zellij/layouts/statusbar-fixed.kdl" || fail "Move Tab bar not in layout"
 grep -q "status-bar.wasm" "$CACHE/permissions.kdl" || fail "status bar not granted in $CACHE"
 
@@ -115,16 +119,25 @@ actual="$(cat "$SCRATCH/server-exe" 2>/dev/null || true)"
     || fail "dispatcher lookup found $actual, expected $expected"
 echo "   server from a pane: $actual"
 
-zellij -s "$SESSION" run -- claude-zellij
+# Type the wrapper into a new shell pane (by id: no client is attached, so
+# there is no focused pane to write to).
+shell_pane="$(zellij -s "$SESSION" action new-pane)"
+[[ "$shell_pane" == terminal_* ]] || fail "new-pane printed '$shell_pane', not a pane id"
+sleep 2
+zellij -s "$SESSION" action write-chars --pane-id "$shell_pane" "claude-zellij"
+zellij -s "$SESSION" action write --pane-id "$shell_pane" 13
 MARKER_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
-# The pane leader is the PTY proxy; its command line carries the marker.
-layout_has_proxy() {
-    grep -hqE "claude-zellij-pty\.py\".*\"--marker\" \"$MARKER_RE\"" \
+# The pane's foreground process is the PTY proxy; the hook turns its command
+# line back into the wrapper, which is what the restored pane will run.
+layout_has_wrapper() {
+    grep -hqE "command=\"$HOME/.local/bin/claude-zellij\"" \
+        "$CACHE"/contract_version_1/session_info/*/session-layout.kdl 2> /dev/null \
+        && grep -hqE "args \"--zellij-marker\" \"$MARKER_RE\"" \
         "$CACHE"/contract_version_1/session_info/*/session-layout.kdl 2> /dev/null
 }
-if ! wait_for 60 layout_has_proxy; then
+if ! wait_for 60 layout_has_wrapper; then
     cat "$CACHE"/contract_version_1/session_info/*/session-layout.kdl 2> /dev/null || true
-    fail "serialized layout does not show the claude-zellij proxy with a lower-case marker"
+    fail "saved layout does not show claude-zellij with a lower-case marker"
 fi
 marker="$(ls "$HOME/.local/share/claude-zellij/markers" | grep -E "^$MARKER_RE\$" | head -1)"
 [[ -n "$marker" ]] || fail "no lower-case marker file"

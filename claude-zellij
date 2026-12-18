@@ -161,11 +161,11 @@ _watch_history_jsonl() {
     local sid
     local target
 
-    last_lines="$(wc -l < "$history_file" 2>/dev/null || echo 0)"
+    last_lines="$(wc -l 2>/dev/null < "$history_file" || echo 0)"
 
     while kill -0 "$wrapper_pid" 2>/dev/null; do
         sleep 3
-        now_lines="$(wc -l < "$history_file" 2>/dev/null || echo 0)"
+        now_lines="$(wc -l 2>/dev/null < "$history_file" || echo 0)"
         [[ "$now_lines" -le "$last_lines" ]] && continue
 
         while IFS= read -r line; do

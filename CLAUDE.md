@@ -28,7 +28,7 @@ bash -n zellij-fix-statusbar.sh
 python3 -m py_compile claude-zellij-pty.py
 python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' ssh-zellij
 
-# Unit-style hook tests (see README "Hook tests" for more cases)
+# Unit-style hook tests (more cases in tests/)
 RESURRECT_COMMAND="claude" ./zellij-resurrect-hook.sh
 RESURRECT_COMMAND="claude --session-id 11111111-1111-1111-1111-111111111111" ./zellij-resurrect-hook.sh
 RESURRECT_COMMAND="python3 /x/claude-zellij-pty.py --wrapper /x/claude-zellij --marker abc -- claude --session-id def" ./zellij-resurrect-hook.sh
@@ -141,6 +141,7 @@ Hard rules enforced by the installer (preserve these if editing):
 - Claude Code deletes session files after ~30 days (`cleanupPeriodDays`) and never writes a file for a session that received no messages — any stored session ID must be existence-checked (`~/.claude/projects/*/<id>.jsonl`) before building a `--resume` command.
 - `zellij -l <layout> -s <name>` does NOT start a new session in 0.43 — it adds the layout as a tab to an existing session (and errors if it doesn't exist). Use `zellij -n <layout> -s <name>` for tests.
 - When testing crash recovery, kill only the target session's server: `kill -9 $(pgrep -f 'zellij --serve[r].*<name>')`. The `[r]` stops pgrep from matching your own shell's command line — without it you kill the test harness itself.
+- Zellij (checked in 0.46.1, `get_foreground_cmds`) runs `post_command_discovery_hook` only on a pane's foreground process group when it differs from the pane's own process, i.e. a command typed into a shell. A pane started directly with a command (`zellij run -- ...`, layout `command=`) is saved with the raw command line, so a `claude-zellij` pane started that way comes back as the raw PTY proxy command (stale `claude --session-id`). Tests that exercise the hook (`tests/ci/smoke.sh`) must type the wrapper into a shell pane.
 - Whether Zellij serializes the wrapper or the child CLI on crash depends on Zellij's command-discovery heuristics. Codex recovery has a best-effort `codex resume --last` fallback for the case where Zellij sees the child; Claude's PTY-proxy architecture makes the wrapper the obvious pane leader.
 - Claude's MCP servers (e.g. Context7) spawn as children of `claude` and have historically confused Zellij's discovery — this is the reason the wrapper runs claude as a child instead of `exec`ing it.
 - The primary Claude session watcher reads `"sessionId"` from `~/.claude/sessions/<pid>.json` (present since at least claude 2.1.126); the legacy fallback keys on `"sessionId"` and `"display":"/resume ..."` in `history.jsonl`. If either format changes, the watcher needs updating.
