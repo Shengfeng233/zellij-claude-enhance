@@ -46,3 +46,19 @@ report() {
     echo "  → $PASS passed, $FAIL failed"
     [[ "$FAIL" -eq 0 ]]
 }
+
+# Apple's python3 caches bytecode under $HOME/Library/Caches/com.apple.python.
+# The tests point HOME at a scratch dir, and an opencode-zellij watcher can
+# outlive its wrapper by one poll (~3 s), so python could recreate files there
+# while the test deletes the dir ("Directory not empty" on macOS).
+export PYTHONDONTWRITEBYTECODE=1
+
+# remove_tree DIR...: rm -rf, retried while a lingering watcher finishes.
+remove_tree() {
+    local i
+    for ((i = 0; i < 20; i++)); do
+        rm -rf "$@" 2>/dev/null && return 0
+        sleep 0.5
+    done
+    rm -rf "$@"
+}
