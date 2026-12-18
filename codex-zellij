@@ -39,6 +39,20 @@ codex_flag_takes_value() {
     esac
 }
 
+# macOS uuidgen prints upper case; keep the lower-case form Linux prints.
+new_uuid() {
+    uuidgen | tr '[:upper:]' '[:lower:]'
+}
+
+# Read lines into the array named $1 (mapfile needs bash 4; macOS has 3.2).
+read_lines_into() {
+    local __name="$1" __line
+    eval "$__name=()"
+    while IFS= read -r __line; do
+        eval "$__name+=(\"\$__line\")"
+    done
+}
+
 contains_word() {
     local needle="$1"
     shift
@@ -55,7 +69,7 @@ codex_cd_args() {
     local skip_next=false
     local expecting_cd_value=false
 
-    for arg in "${args[@]}"; do
+    for arg in ${args[@]+"${args[@]}"}; do
         if $skip_next; then
             if $expecting_cd_value; then
                 cd_args+=("$arg")
@@ -92,7 +106,7 @@ run_codex_inline() {
     local has_no_alt_screen=false
     local arg
 
-    for arg in "${args[@]}"; do
+    for arg in ${args[@]+"${args[@]}"}; do
         if [[ "$arg" == "--no-alt-screen" ]]; then
             has_no_alt_screen=true
             break
@@ -100,9 +114,9 @@ run_codex_inline() {
     done
 
     if $has_no_alt_screen; then
-        codex "${args[@]}"
+        codex ${args[@]+"${args[@]}"}
     else
-        codex --no-alt-screen "${args[@]}"
+        codex --no-alt-screen ${args[@]+"${args[@]}"}
     fi
 }
 
@@ -144,7 +158,9 @@ while [[ $# -gt 0 ]]; do
         shift
     fi
 done
-set -- "${ARGS[@]}"
+# ${a[@]+"${a[@]}"}: an empty array is "unbound" under set -u in bash < 4.4,
+# which includes the bash 3.2 that macOS ships as /bin/bash.
+set -- ${ARGS[@]+"${ARGS[@]}"}
 
 # --- Check for passthrough flags and subcommands ---
 args=("$@")
@@ -160,7 +176,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
     fi
 
     for flag in $PASSTHROUGH_FLAGS; do
-        [[ "$arg" == "$flag" ]] && exec codex "${args[@]}"
+        [[ "$arg" == "$flag" ]] && exec codex ${args[@]+"${args[@]}"}
     done
 
     case "$arg" in
@@ -187,7 +203,7 @@ for ((i = 0; i < ${#args[@]}; i++)); do
 done
 
 if [[ -n "$first_non_flag" ]] && contains_word "$first_non_flag" "$NON_INTERACTIVE_SUBCOMMANDS"; then
-    exec codex "${args[@]}"
+    exec codex ${args[@]+"${args[@]}"}
 fi
 
 if [[ -n "$first_non_flag" ]] && contains_word "$first_non_flag" "$INTERACTIVE_SUBCOMMANDS"; then
@@ -196,7 +212,7 @@ fi
 
 # --- First invocation: generate marker and re-exec to embed it ---
 if [[ -z "$MARKER" ]]; then
-    MARKER="$(uuidgen)"
+    MARKER="$(new_uuid)"
     exec "$0" --zellij-marker "$MARKER" "$@"
 fi
 
@@ -206,12 +222,12 @@ MARKER_FILE="$MARKER_DIR/$MARKER"
 # --- Resurrection: stored session ID exists ---
 if [[ -f "$MARKER_FILE" ]]; then
     SESSION_ID="$(cat "$MARKER_FILE")"
-    mapfile -t CD_ARGS < <(codex_cd_args "$@")
+    read_lines_into CD_ARGS < <(codex_cd_args "$@")
     if [[ -n "$SESSION_ID" ]]; then
-        exec codex resume "$SESSION_ID" "${CD_ARGS[@]}" --no-alt-screen
+        exec codex resume "$SESSION_ID" ${CD_ARGS[@]+"${CD_ARGS[@]}"} --no-alt-screen
     fi
     # Marker file empty — fall back
-    exec codex resume --last "${CD_ARGS[@]}" --no-alt-screen
+    exec codex resume --last ${CD_ARGS[@]+"${CD_ARGS[@]}"} --no-alt-screen
 fi
 
 # --- Fresh start: capture session ID in background, then run codex ---
@@ -240,9 +256,9 @@ extract_session_ids() {
 
 # The directory Codex runs in: -C/--cd if given, else ours.
 codex_workdir() {
-    local dir="" arg next=false cd_args
-    mapfile -t cd_args < <(codex_cd_args "$@")
-    for arg in "${cd_args[@]}"; do
+    local dir="" arg next=false cd_args=()
+    read_lines_into cd_args < <(codex_cd_args "$@")
+    for arg in ${cd_args[@]+"${cd_args[@]}"}; do
         if $next; then dir="$arg"; next=false; continue; fi
         case "$arg" in
             -C|--cd) next=true ;;

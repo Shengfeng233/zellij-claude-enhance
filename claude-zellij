@@ -34,6 +34,12 @@ readonly PASSTHROUGH_FLAGS="-c --continue -r --resume --session-id -p --print -h
 # A stored ID stops resolving when Claude's cleanup deletes old sessions
 # (~30 days) or when the session never received a message (file never written).
 # Resuming such an ID makes claude exit with "No conversation found".
+# macOS uuidgen prints upper case; Claude, Codex and the hook expect the
+# lower-case form that Linux prints.
+new_uuid() {
+    uuidgen | tr '[:upper:]' '[:lower:]'
+}
+
 session_file_exists() {
     [[ -n "${1:-}" ]] || return 1
     compgen -G "$HOME/.claude/projects/*/${1}.jsonl" > /dev/null 2>&1
@@ -71,11 +77,20 @@ start_session_watcher() {
     disown
 }
 
+# Parent pid of $1: /proc where it exists (Linux, WSL), ps elsewhere (macOS).
+_parent_pid() {
+    if [[ -r "/proc/$1/stat" ]]; then
+        awk '{print $4}' "/proc/$1/stat" 2>/dev/null
+    else
+        ps -o ppid= -p "$1" 2>/dev/null | tr -d '[:space:]'
+    fi
+}
+
 _is_descendant() {
     local p="$1" ancestor="$2" depth=0
     while [[ "$p" =~ ^[0-9]+$ && "$p" -gt 1 && "$depth" -lt 15 ]]; do
         [[ "$p" == "$ancestor" ]] && return 0
-        p="$(awk '{print $4}' "/proc/$p/stat" 2>/dev/null)"
+        p="$(_parent_pid "$p")"
         depth=$((depth + 1))
     done
     return 1
@@ -88,7 +103,10 @@ _watch_session_registry() {
     local registry="$HOME/.claude/sessions"
     trap '' INT TERM HUP  # Don't die from signals meant for claude
     set +e
-    local child sid f cand found=""
+    local child sid f cand found="" self
+    # This subshell is also a child of the proxy. BASHPID needs bash 4; macOS
+    # ships bash 3.2, where the parent pid of an exec'd sh gives the same.
+    self="${BASHPID:-$(exec sh -c 'echo "$PPID"')}"
     while kill -0 "$wrapper_pid" 2>/dev/null; do
         sleep 1
         # Keep the claude process found on an earlier tick while it lives:
@@ -103,7 +121,7 @@ _watch_session_registry() {
             # Skip our own subshell, which is also a child of the same pid.
             f=""
             for child in $(pgrep -P "$wrapper_pid" 2>/dev/null); do
-                [[ "$child" == "$BASHPID" ]] && continue
+                [[ "$child" == "$self" ]] && continue
                 [[ -f "$registry/${child}.json" ]] && { f="$registry/${child}.json"; break; }
             done
             if [[ -z "$f" ]]; then
@@ -113,7 +131,7 @@ _watch_session_registry() {
                     child="${cand##*/}"
                     child="${child%.json}"
                     [[ "$child" =~ ^[0-9]+$ ]] || continue
-                    [[ "$child" == "$BASHPID" ]] && continue
+                    [[ "$child" == "$self" ]] && continue
                     kill -0 "$child" 2>/dev/null || continue
                     _is_descendant "$child" "$wrapper_pid" && { f="$cand"; break; }
                 done
@@ -143,11 +161,11 @@ _watch_history_jsonl() {
     local sid
     local target
 
-    last_lines="$(wc -l < "$history_file" 2>/dev/null || echo 0)"
+    last_lines="$(wc -l 2>/dev/null < "$history_file" || echo 0)"
 
     while kill -0 "$wrapper_pid" 2>/dev/null; do
         sleep 3
-        now_lines="$(wc -l < "$history_file" 2>/dev/null || echo 0)"
+        now_lines="$(wc -l 2>/dev/null < "$history_file" || echo 0)"
         [[ "$now_lines" -le "$last_lines" ]] && continue
 
         while IFS= read -r line; do
@@ -181,7 +199,7 @@ launch_claude_with_hotkey() {
     local marker="$1"
     shift
     local wrapper_args=("$@")
-    exec "$HELPER_PATH" --wrapper "$0" --marker "$marker" "${wrapper_args[@]}" -- "${CLAUDE_CMD[@]}"
+    exec "$HELPER_PATH" --wrapper "$0" --marker "$marker" ${wrapper_args[@]+"${wrapper_args[@]}"} -- "${CLAUDE_CMD[@]}"
 }
 
 # --- Parse --zellij-marker (our internal flag, not a claude flag) ---
@@ -196,7 +214,9 @@ while [[ $# -gt 0 ]]; do
         shift
     fi
 done
-set -- "${ARGS[@]}"
+# ${a[@]+"${a[@]}"}: an empty array is "unbound" under set -u in bash < 4.4,
+# which includes the bash 3.2 that macOS ships as /bin/bash.
+set -- ${ARGS[@]+"${ARGS[@]}"}
 
 # --- Check for passthrough flags and subcommands ---
 first_non_flag=""
@@ -217,7 +237,7 @@ fi
 
 # --- First invocation: generate marker and re-exec to embed it ---
 if [[ -z "$MARKER" ]]; then
-    MARKER="$(uuidgen)"
+    MARKER="$(new_uuid)"
     exec "$0" --zellij-marker "$MARKER" "$@"
 fi
 
@@ -241,7 +261,7 @@ if [[ -f "$MARKER_FILE" ]]; then
     fi
 fi
 
-CLAUDE_UUID="$(uuidgen)"
+CLAUDE_UUID="$(new_uuid)"
 echo "$CLAUDE_UUID" > "$MARKER_FILE"
 CLAUDE_CMD=(claude --session-id "$CLAUDE_UUID" "$@")
 start_session_watcher "$MARKER_FILE" "$CLAUDE_UUID"

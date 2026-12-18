@@ -1,0 +1,57 @@
+name: tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+
+      # Test with what a Mac has out of the box: /bin/bash 3.2 and the Command
+      # Line Tools' python3, ahead of anything Homebrew put on the runner.
+      - name: Use the macOS system bash and python3
+        if: runner.os == 'macOS'
+        run: |
+          mkdir -p "$RUNNER_TEMP/system-tools"
+          ln -s /bin/bash "$RUNNER_TEMP/system-tools/bash"
+          ln -s /usr/bin/python3 "$RUNNER_TEMP/system-tools/python3"
+          echo "$RUNNER_TEMP/system-tools" >> "$GITHUB_PATH"
+
+      - name: Versions
+        run: |
+          uname -a
+          bash --version | head -1
+          python3 --version
+
+      - name: Syntax checks
+        run: |
+          for f in claude-zellij codex-zellij opencode-zellij zellij-resurrect-hook.sh \
+                   zellij-fix-statusbar.sh zellij-dispatch install.sh upgrade-zellij.sh \
+                   zellij-color-env.sh tests/ci/smoke.sh; do
+            bash -n "$f"
+          done
+          for f in claude-zellij-pty.py zellij-layout-repair.py ssh-zellij; do
+            python3 -c 'import sys; compile(open(sys.argv[1]).read(), sys.argv[1], "exec")' "$f"
+          done
+
+      - name: Unit tests
+        run: python3 -m unittest discover -s tests -v
+
+      - name: Wrapper and hook tests
+        run: bash tests/run-tests.sh
+
+      - name: End-to-end crash and resurrection with Zellij 0.46.1
+        run: bash tests/ci/smoke.sh

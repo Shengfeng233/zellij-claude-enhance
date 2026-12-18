@@ -1,0 +1,265 @@
+"""Portability between Linux/WSL and macOS.
+
+macOS ships bash 3.2 as /bin/bash, BSD userland tools, no /proc, no flock(1),
+an upper-case uuidgen and different Zellij directories. These tests drive the
+scripts with stub CLIs in a scratch HOME and pass on both systems; on macOS CI
+they run with /bin/bash first on PATH.
+"""
+import fcntl
+import os
+from pathlib import Path
+import platform
+import pty
+import select
+import shutil
+import subprocess
+import tempfile
+import time
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+UPPER_UUID = "0A1B2C3D-4E5F-4A6B-8C7D-9E0F1A2B3C4D"
+LOWER_UUID = UPPER_UUID.lower()
+LIVE_SID = "99999999-8888-4777-8666-555555555555"
+
+
+def zellij_cache_dir(home: Path) -> Path:
+    if platform.system() == "Darwin":
+        return home / "Library/Caches/org.Zellij-Contributors.Zellij"
+    return Path(os.environ.get("XDG_CACHE_HOME") or home / ".cache") / "zellij"
+
+
+def write_stub(path: Path, body: str) -> None:
+    path.write_text("#!/usr/bin/env bash\n" + body)
+    path.chmod(0o755)
+
+
+def remove_tree(path, attempts=20):
+    """rmtree, retried while a watcher left by a wrapper finishes its last poll."""
+    for _ in range(attempts - 1):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.5)
+    shutil.rmtree(path, ignore_errors=True)
+
+
+class ScratchHome(unittest.TestCase):
+    def setUp(self):
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(remove_tree, self.root)
+        self.home = self.root / "home"
+        self.home.mkdir()
+        self.stubs = self.root / "stubs"
+        self.stubs.mkdir()
+        self.log = self.root / "log"
+        write_stub(self.stubs / "uuidgen", f'echo "{UPPER_UUID}"\n')
+        self.env = {
+            k: v for k, v in os.environ.items()
+            if not k.startswith(("ZELLIJ", "CLAUDE", "XDG_", "CODEX"))
+        }
+        # Apple's python3 caches bytecode under $HOME/Library/Caches; without
+        # this a watcher outliving its wrapper writes there during cleanup.
+        self.env.update(HOME=str(self.home), PATH=f"{self.stubs}{os.pathsep}{os.environ['PATH']}",
+                        PYTHONDONTWRITEBYTECODE="1")
+
+    def run_script(self, *args, check=True, env=None, cwd=None):
+        # Output goes to files, not pipes: the wrappers leave watchers behind
+        # that keep inherited pipes open, and a watcher only ends once the
+        # wrapper has been reaped, which subprocess.run does after EOF.
+        with tempfile.TemporaryFile("w+") as out, tempfile.TemporaryFile("w+") as err:
+            completed = subprocess.run(
+                [str(a) for a in args], env=env or self.env, cwd=cwd or self.root,
+                stdin=subprocess.DEVNULL, stdout=out, stderr=err, timeout=60,
+            )
+            out.seek(0)
+            err.seek(0)
+            result = subprocess.CompletedProcess(completed.args, completed.returncode, out.read(), err.read())
+        if check and result.returncode != 0:
+            self.fail(f"{args} exited {result.returncode}\nstdout:\n{result.stdout}\nstderr:\n{result.stderr}")
+        return result
+
+
+class ClaudeWrapperTests(ScratchHome):
+    """claude-zellij runs its PTY proxy, so it needs a terminal."""
+
+    def run_in_pty(self, args, timeout=15.0):
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.root)
+            os.execve(str(REPO / "claude-zellij"), [str(REPO / "claude-zellij"), *args], self.env)
+        output = b""
+        deadline = time.monotonic() + timeout
+        try:
+            while time.monotonic() < deadline:
+                done, status = os.waitpid(pid, os.WNOHANG)
+                if done:
+                    break
+                if select.select([fd], [], [], 0.1)[0]:
+                    try:
+                        output += os.read(fd, 4096)
+                    except OSError:
+                        pass
+            else:
+                os.kill(pid, 9)
+                os.waitpid(pid, 0)
+                self.fail(f"claude-zellij did not exit:\n{output.decode(errors='replace')}")
+        finally:
+            os.close(fd)
+        return output.decode(errors="replace")
+
+    def test_fresh_session_uses_lower_case_uuids(self):
+        write_stub(self.stubs / "claude", f'printf "%s\\n" "$@" > "{self.log}"\n')
+        self.run_in_pty([])
+        self.assertEqual(self.log.read_text().split(), ["--session-id", LOWER_UUID])
+        markers = list((self.home / ".local/share/claude-zellij/markers").iterdir())
+        self.assertIn(LOWER_UUID, [m.name for m in markers])
+
+    def test_watcher_follows_registry_of_a_grandchild(self):
+        # claude as a grandchild of the proxy (a shim layout) makes the watcher
+        # walk parent pids: /proc on Linux, ps on macOS.
+        registry = self.home / ".claude/sessions"
+        registry.mkdir(parents=True)
+        write_stub(
+            self.stubs / "claude",
+            f'bash -c \'printf "{{\\"sessionId\\":\\"{LIVE_SID}\\"}}" > "{registry}/$$.json"; sleep 4\'\n',
+        )
+        self.run_in_pty([])
+        marker_dir = self.home / ".local/share/claude-zellij/markers"
+        self.assertEqual((marker_dir / LOWER_UUID).read_text().strip(), LIVE_SID)
+
+
+class CodexWrapperTests(ScratchHome):
+    def setUp(self):
+        super().setUp()
+        write_stub(self.stubs / "codex", f'printf "%s\\n" "$@" > "{self.log}"\n')
+        self.markers = self.home / ".local/share/codex-zellij/markers"
+
+    def argv(self):
+        return self.log.read_text().split()
+
+    def test_fresh_without_arguments(self):
+        self.run_script(REPO / "codex-zellij")
+        self.assertEqual(self.argv(), ["--no-alt-screen"])
+
+    def test_resume_without_arguments(self):
+        self.markers.mkdir(parents=True)
+        (self.markers / "m").write_text("sess-1\n")
+        self.run_script(REPO / "codex-zellij", "--zellij-marker", "m")
+        self.assertEqual(self.argv(), ["resume", "sess-1", "--no-alt-screen"])
+
+    def test_resume_keeps_cd(self):
+        self.markers.mkdir(parents=True)
+        (self.markers / "m").write_text("sess-1\n")
+        self.run_script(REPO / "codex-zellij", "--zellij-marker", "m", "-m", "o3", "-C", "/tmp")
+        self.assertEqual(self.argv(), ["resume", "sess-1", "-C", "/tmp", "--no-alt-screen"])
+
+    def test_empty_marker_resumes_last(self):
+        self.markers.mkdir(parents=True)
+        (self.markers / "m").write_text("")
+        self.run_script(REPO / "codex-zellij", "--zellij-marker", "m")
+        self.assertEqual(self.argv(), ["resume", "--last", "--no-alt-screen"])
+
+
+class OpencodeWrapperTests(ScratchHome):
+    def test_fresh_without_arguments_marks_lower_case(self):
+        write_stub(self.stubs / "opencode", (
+            'if [[ "$1" == session ]]; then echo "[]"; exit 0; fi\n'
+            f'printf "RUN %s\\n" "$*" > "{self.log}"\n'
+        ))
+        self.run_script(REPO / "opencode-zellij")
+        self.assertEqual(self.log.read_text().strip(), "RUN")
+        markers = self.home / ".local/share/opencode-zellij/markers"
+        self.assertEqual([m.name for m in markers.iterdir()], [LOWER_UUID])
+
+
+class FixStatusbarTests(ScratchHome):
+    broken = (
+        'layout {\n    tab { pane { plugin location="zellij:tab-bar"; } }\n'
+        '    new_tab_template {\n        pane cwd="/"\n    }\n}\n'
+    )
+
+    def setUp(self):
+        super().setUp()
+        self.cache = zellij_cache_dir(self.home)
+        self.layout = self.cache / "contract_version_1/session_info/0123456789ab/session-layout.kdl"
+        self.layout.parent.mkdir(parents=True)
+        self.layout.write_text(self.broken)
+        # The installed layout: the fixer finds zellij-layout-repair.py next to itself.
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        for name in ("zellij-fix-statusbar.sh", "zellij-layout-repair.py"):
+            shutil.copy2(REPO / name, self.bin / name)
+
+    def path_without_flock(self):
+        # Every command on PATH except flock(1), as on macOS.
+        nolock = self.root / "nolock"
+        nolock.mkdir()
+        for directory in self.env["PATH"].split(os.pathsep):
+            if not os.path.isdir(directory):
+                continue
+            for entry in os.listdir(directory):
+                link = nolock / entry
+                if entry != "flock" and not os.path.lexists(link):
+                    os.symlink(os.path.join(directory, entry), link)
+        return dict(self.env, PATH=str(nolock))
+
+    def test_repairs_dead_session_in_platform_cache_dir(self):
+        result = self.run_script(self.bin / "zellij-fix-statusbar.sh")
+        self.assertIn("1 serialized session layout(s) normalized", result.stdout)
+        self.assertIn("zellij:status-bar", self.layout.read_text())
+
+    def test_without_flock_command(self):
+        result = self.run_script(self.bin / "zellij-fix-statusbar.sh", env=self.path_without_flock())
+        self.assertIn("1 serialized session layout(s) normalized", result.stdout)
+
+    def test_if_idle_yields_to_a_running_instance(self):
+        lock = self.cache / ".zellij-fix-statusbar.lock"
+        for env in (self.env, self.path_without_flock()):
+            with open(lock, "w") as held:
+                fcntl.flock(held, fcntl.LOCK_EX)
+                result = self.run_script(self.bin / "zellij-fix-statusbar.sh", "--if-idle", env=env)
+                self.assertEqual(result.stdout, "")
+                self.assertEqual(self.layout.read_text(), self.broken)
+
+
+class InstallerConfigDirTests(ScratchHome):
+    def setUp(self):
+        super().setUp()
+        write_stub(self.stubs / "zellij", 'if [[ "$1" == --version ]]; then echo "zellij 0.46.1"; fi\nexit 0\n')
+        self.hook = f'post_command_discovery_hook "{self.home}/.local/bin/zellij-resurrect-hook.sh"'
+
+    def install(self, env=None):
+        return self.run_script(REPO / "install.sh", env=env)
+
+    def test_default_is_home_dot_config(self):
+        self.install()
+        config = (self.home / ".config/zellij/config.kdl").read_text()
+        self.assertIn(self.hook, config)
+        self.assertIn('on_force_close "detach"', config)
+        self.assertTrue((self.home / ".local/bin/claude-zellij").exists())
+
+    def test_existing_platform_dir_is_used(self):
+        if platform.system() == "Darwin":
+            platform_dir = self.home / "Library/Application Support/org.Zellij-Contributors.Zellij"
+            env = self.env
+        else:
+            platform_dir = self.root / "xdg-config/zellij"
+            env = dict(self.env, XDG_CONFIG_HOME=str(self.root / "xdg-config"))
+        platform_dir.mkdir(parents=True)
+        (platform_dir / "config.kdl").write_text("// mine\n")
+        self.install(env)
+        self.assertIn(self.hook, (platform_dir / "config.kdl").read_text())
+        self.assertFalse((self.home / ".config/zellij").exists())
+
+    def test_zellij_config_dir_wins(self):
+        chosen = self.root / "chosen config"
+        self.install(dict(self.env, ZELLIJ_CONFIG_DIR=str(chosen)))
+        self.assertIn(self.hook, (chosen / "config.kdl").read_text())
+
+
+if __name__ == "__main__":
+    unittest.main()

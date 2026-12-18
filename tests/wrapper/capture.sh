@@ -10,7 +10,7 @@ TMPSTUBS="$HERE/tmp-stubs"
 MARKER="cccccccc-cccc-cccc-cccc-cccccccccccc"
 CANDIDATE_ID="ses_captured"
 
-cleanup() { rm -rf "$TMPHOME" "$TMPSTUBS"; }
+cleanup() { remove_tree "$TMPHOME" "$TMPSTUBS"; }
 trap cleanup EXIT
 
 # Capture the CWD the wrapper will see (it does CWD="$(pwd)").
@@ -19,7 +19,7 @@ RUN_CWD="$(pwd)"
 # ----------------------------------------------------------------------
 # Case 1: fresh path captures the session id on the first poll.
 # ----------------------------------------------------------------------
-rm -rf "$TMPHOME" "$TMPSTUBS"
+remove_tree "$TMPHOME" "$TMPSTUBS"
 mkdir -p "$TMPHOME/.local/share/opencode-zellij/markers" "$TMPSTUBS"
 
 # Build a temp opencode stub that:
@@ -29,7 +29,7 @@ mkdir -p "$TMPHOME/.local/share/opencode-zellij/markers" "$TMPSTUBS"
 cat > "$TMPSTUBS/opencode" <<STUB
 #!/usr/bin/env bash
 if [[ "\${1:-}" == "session" && "\${2:-}" == "list" ]]; then
-    now=\$(date +%s%3N)
+    now=\$(python3 -c 'import time; print(int(time.time() * 1000))')
     printf '[{"id":"$CANDIDATE_ID","directory":"$RUN_CWD","created":%s,"updated":%s}]\n' "\$now" "\$now"
     exit 0
 fi
@@ -62,7 +62,7 @@ fi
 # The stub fails the first 2 session-list calls (nonzero exit + stderr),
 # then serves the live session. The watcher must retry and still capture.
 # ----------------------------------------------------------------------
-rm -rf "$TMPHOME" "$TMPSTUBS"
+remove_tree "$TMPHOME" "$TMPSTUBS"
 mkdir -p "$TMPHOME/.local/share/opencode-zellij/markers" "$TMPSTUBS"
 echo 2 > "$TMPSTUBS/.failcount"   # fail the first 2 session-list calls
 cat > "$TMPSTUBS/opencode" <<STUB
@@ -74,7 +74,7 @@ if [[ "\${1:-}" == "session" && "\${2:-}" == "list" ]]; then
         echo "transient opencode error" >&2
         exit 1
     fi
-    now=\$(date +%s%3N)
+    now=\$(python3 -c 'import time; print(int(time.time() * 1000))')
     printf '[{"id":"$CANDIDATE_ID","directory":"$RUN_CWD","created":%s,"updated":%s}]\n' "\$now" "\$now"
     exit 0
 fi

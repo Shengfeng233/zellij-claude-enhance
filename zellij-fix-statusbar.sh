@@ -30,13 +30,47 @@ set -euo pipefail
 # saved layouts, the installer) wait for the running instance instead.
 # The lock lives next to the caches it guards, so the hook (server env) and
 # the dispatcher (user shell) agree on it even when their TMPDIR differs.
-lock_dir="${XDG_CACHE_HOME:-$HOME/.cache}/zellij"
-mkdir -p "$lock_dir"
-exec 9>"$lock_dir/.zellij-fix-statusbar.lock"
+
+# Zellij's cache directory (the `directories` crate's cache_dir for
+# org/Zellij Contributors/Zellij): XDG on Linux, ~/Library/Caches on macOS.
+zellij_cache_dir() {
+    if [[ "$(uname -s)" == Darwin ]]; then
+        printf '%s\n' "$HOME/Library/Caches/org.Zellij-Contributors.Zellij"
+    else
+        printf '%s\n' "${XDG_CACHE_HOME:-$HOME/.cache}/zellij"
+    fi
+}
+
+# Take an exclusive lock on fd 9, waiting up to $1 seconds (0: don't wait).
+# flock(1) is util-linux and missing on macOS; there python3 takes the same
+# flock(2) lock on the inherited fd, which stays held while this shell keeps
+# fd 9 open.
+lock_fd_9() {
+    if command -v flock > /dev/null 2>&1; then
+        if [[ "$1" == 0 ]]; then flock -n 9; else flock -w "$1" 9; fi
+        return
+    fi
+    python3 -c '
+import fcntl, sys, time
+deadline = time.monotonic() + float(sys.argv[1])
+while True:
+    try:
+        fcntl.flock(9, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        sys.exit(0)
+    except OSError:
+        if time.monotonic() >= deadline:
+            sys.exit(1)
+        time.sleep(0.2)
+' "$1"
+}
+
+cache_dir="$(zellij_cache_dir)"
+mkdir -p "$cache_dir"
+exec 9>"$cache_dir/.zellij-fix-statusbar.lock"
 if [[ "${1:-}" == --if-idle ]]; then
-    flock -n 9 || exit 0
+    lock_fd_9 0 || exit 0
 else
-    flock -w 60 9 || { echo "zellij-fix-statusbar.sh: another run holds the lock, skipped" >&2; exit 0; }
+    lock_fd_9 60 || { echo "zellij-fix-statusbar.sh: another run holds the lock, skipped" >&2; exit 0; }
 fi
 
 shopt -s nullglob
@@ -44,14 +78,13 @@ shopt -s nullglob
 fixed=0
 skipped_live=0
 repair_script="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/zellij-layout-repair.py"
-cache_dir="${XDG_CACHE_HOME:-$HOME/.cache}/zellij"
 status_bar="$HOME/.local/share/zellij-improve/plugins/status-bar.wasm"
 
 status_bar_args=()
 if [[ -f "$status_bar" ]]; then
     status_bar_args=(--status-bar "$status_bar")
     mkdir -p "$cache_dir"
-    python3 "$repair_script" "${status_bar_args[@]}" --grant "$cache_dir/permissions.kdl"
+    python3 "$repair_script" --status-bar "$status_bar" --grant "$cache_dir/permissions.kdl"
 fi
 
 for layout_file in "$cache_dir"/*/session_info/*/session-layout.kdl; do
@@ -62,7 +95,9 @@ for layout_file in "$cache_dir"/*/session_info/*/session-layout.kdl; do
 
     # Skip sessions whose server is alive ([r] avoids matching ourselves)
     # Old/new Zellij versions can have independent sessions with the same name.
-    server_suffix="$(python3 -c 'import re, sys; print(re.escape(sys.argv[1]))' "/$cache_version/$socket_name")"
+    # Escape only POSIX ERE metacharacters: re.escape() also escapes "-",
+    # and "\-" is undefined in an ERE (macOS pgrep's regex may reject it).
+    server_suffix="$(python3 -c 'import re, sys; print(re.sub(r"([.[\]()*+?{}|^$\\])", r"\\\1", sys.argv[1]))' "/$cache_version/$socket_name")"
     if pgrep -f "zellij --serve[r] .*${server_suffix}\$" > /dev/null 2>&1; then
         skipped_live=$((skipped_live + 1))
         continue
@@ -70,11 +105,13 @@ for layout_file in "$cache_dir"/*/session_info/*/session-layout.kdl; do
 
     # Pre-0.45 servers keep caches under their release number and may resume
     # them; the patched bar is built for the current release, so keep theirs.
-    bar_args=("${status_bar_args[@]}")
+    # ${a[@]+"${a[@]}"}: an empty array is "unbound" under set -u in
+    # bash < 4.4, which includes the bash 3.2 that macOS ships.
+    bar_args=(${status_bar_args[@]+"${status_bar_args[@]}"})
     if [[ "$cache_version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
         bar_args=()
     fi
-    result="$(python3 "$repair_script" "${bar_args[@]}" "$layout_file")"
+    result="$(python3 "$repair_script" ${bar_args[@]+"${bar_args[@]}"} "$layout_file")"
     if [[ -n "$result" ]]; then
         echo "$result"
         fixed=$((fixed + 1))

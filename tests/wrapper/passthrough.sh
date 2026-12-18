@@ -8,7 +8,7 @@ source "$HERE/../lib/assert.sh"
 
 # Isolate HOME so the wrapper's marker dir doesn't touch the real one.
 TMPHOME="$HERE/tmp-home"
-rm -rf "$TMPHOME"; mkdir -p "$TMPHOME"
+remove_tree "$TMPHOME"; mkdir -p "$TMPHOME"
 mkdir -p "$TMPHOME/.local/share/opencode-zellij/markers"
 
 LOG="$HERE/log-passthrough"
@@ -59,4 +59,4 @@ assert_contains "bare wrapper runs stub opencode" \
     "RUN" "$(cat "$LOG")"
 
 report
-rm -rf "$TMPHOME"
+remove_tree "$TMPHOME"

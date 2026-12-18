@@ -12,7 +12,34 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 BIN_DIR="$HOME/.local/bin"
-CONFIG_DIR="$HOME/.config/zellij"
+
+# The directory Zellij reads config.kdl and layouts/ from, in Zellij's own
+# order: $ZELLIJ_CONFIG_DIR, then ~/.config/zellij if it exists, then the
+# platform directory if it exists ($XDG_CONFIG_HOME/zellij on Linux,
+# ~/Library/Application Support/org.Zellij-Contributors.Zellij on macOS).
+# With none of them present, ~/.config/zellij is created: Zellij checks it
+# first on every platform.
+zellij_config_dir() {
+    if [[ -n "${ZELLIJ_CONFIG_DIR:-}" ]]; then
+        printf '%s\n' "$ZELLIJ_CONFIG_DIR"
+        return
+    fi
+    local home_dir="$HOME/.config/zellij" platform_dir
+    if [[ "$(uname -s)" == Darwin ]]; then
+        platform_dir="$HOME/Library/Application Support/org.Zellij-Contributors.Zellij"
+    else
+        platform_dir="${XDG_CONFIG_HOME:-$HOME/.config}/zellij"
+    fi
+    if [[ -d "$home_dir" ]]; then
+        printf '%s\n' "$home_dir"
+    elif [[ -d "$platform_dir" ]]; then
+        printf '%s\n' "$platform_dir"
+    else
+        printf '%s\n' "$home_dir"
+    fi
+}
+
+CONFIG_DIR="$(zellij_config_dir)"
 LAYOUT_DIR="$CONFIG_DIR/layouts"
 CONFIG_FILE="$CONFIG_DIR/config.kdl"
 HOOK_PATH="$BIN_DIR/zellij-resurrect-hook.sh"
@@ -88,12 +115,18 @@ if ! command -v uuidgen &>/dev/null; then
     exit 1
 fi
 
-if ! command -v python3 &>/dev/null; then
+# Run it, not just look it up: on a Mac without the Command Line Tools,
+# /usr/bin/python3 is a stub that only offers to install them.
+if ! command -v python3 &>/dev/null || ! python3 -c '' &>/dev/null; then
     echo "ERROR: python3 not found on PATH (needed by claude-zellij hot reboot support)" >&2
+    if [[ "$(uname -s)" == Darwin ]]; then
+        echo "  On macOS: xcode-select --install   (or: brew install python)" >&2
+    fi
     exit 1
 fi
 
 # --- Create directories ---
+echo "Zellij config directory: $CONFIG_DIR"
 mkdir -p "$BIN_DIR"
 mkdir -p "$CONFIG_DIR"
 mkdir -p "$LAYOUT_DIR"
@@ -340,7 +373,8 @@ if echo "$PATH" | tr ':' '\n' | grep -qx "$BIN_DIR"; then
     echo "PATH check: $BIN_DIR is on PATH. Good."
 else
     echo "WARNING: $BIN_DIR is NOT on your PATH." >&2
-    echo "  Add to your shell profile:  export PATH=\"$BIN_DIR:\$PATH\"" >&2
+    echo "  Add to your shell profile (~/.zshrc on macOS, ~/.bashrc on Linux):" >&2
+    echo "    export PATH=\"$BIN_DIR:\$PATH\"" >&2
 fi
 
 echo ""

@@ -7,7 +7,7 @@ WRAPPER="$REPO/opencode-zellij"
 source "$HERE/../lib/assert.sh"
 
 TMPHOME="$HERE/tmp-home"
-rm -rf "$TMPHOME"; mkdir -p "$TMPHOME"
+remove_tree "$TMPHOME"; mkdir -p "$TMPHOME"
 MARKER_DIR="$TMPHOME/.local/share/opencode-zellij/markers"
 mkdir -p "$MARKER_DIR"
 MARKER="bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb"
@@ -53,4 +53,4 @@ fi
 assert_contains "empty marker falls through to fresh path" "RUN" "$(cat "$LOG")"
 
 report
-rm -rf "$TMPHOME"
+remove_tree "$TMPHOME"
