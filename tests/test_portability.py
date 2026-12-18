@@ -34,11 +34,23 @@ def write_stub(path: Path, body: str) -> None:
     path.chmod(0o755)
 
 
+def remove_tree(path, attempts=20):
+    """rmtree, retried while a watcher left by a wrapper finishes its last poll."""
+    for _ in range(attempts - 1):
+        try:
+            shutil.rmtree(path)
+            return
+        except FileNotFoundError:
+            return
+        except OSError:
+            time.sleep(0.5)
+    shutil.rmtree(path, ignore_errors=True)
+
+
 class ScratchHome(unittest.TestCase):
     def setUp(self):
-        tmp = tempfile.TemporaryDirectory()
-        self.addCleanup(tmp.cleanup)
-        self.root = Path(tmp.name).resolve()
+        self.root = Path(tempfile.mkdtemp()).resolve()
+        self.addCleanup(remove_tree, self.root)
         self.home = self.root / "home"
         self.home.mkdir()
         self.stubs = self.root / "stubs"
@@ -49,7 +61,10 @@ class ScratchHome(unittest.TestCase):
             k: v for k, v in os.environ.items()
             if not k.startswith(("ZELLIJ", "CLAUDE", "XDG_", "CODEX"))
         }
-        self.env.update(HOME=str(self.home), PATH=f"{self.stubs}{os.pathsep}{os.environ['PATH']}")
+        # Apple's python3 caches bytecode under $HOME/Library/Caches; without
+        # this a watcher outliving its wrapper writes there during cleanup.
+        self.env.update(HOME=str(self.home), PATH=f"{self.stubs}{os.pathsep}{os.environ['PATH']}",
+                        PYTHONDONTWRITEBYTECODE="1")
 
     def run_script(self, *args, check=True, env=None, cwd=None):
         # Output goes to files, not pipes: the wrappers leave watchers behind
