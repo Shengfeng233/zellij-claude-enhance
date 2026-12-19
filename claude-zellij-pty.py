@@ -12,10 +12,17 @@ import fcntl
 import subprocess
 import sys
 import termios
+import time
 import tty
 
 
 REBOOT_KEY = 0x19  # Ctrl+Y
+# Claude needs about 0.8 s to shut down on SIGTERM.
+KILL_GRACE = 3.0
+EXIT_WAIT = 2.0
+# Input held for a child that does not read (hung or stopped). Past this, new
+# input is dropped; Ctrl+Y is still recognized.
+MAX_PENDING_INPUT = 1 << 20
 
 # Zellij (0.46+) sends keys in the kitty keyboard protocol (CSI u) to a pane
 # whose program asked for it, so Ctrl+Y can arrive as ESC [ 121 ; 5 u instead
@@ -110,19 +117,92 @@ def wait_exit_code(pid: int) -> int:
     return 1
 
 
-def terminate_child(pid: int) -> None:
-    for sig in (signal.SIGTERM, signal.SIGKILL):
+def write_all(fd: int, data: bytes) -> None:
+    view = memoryview(data)
+    while view:
+        try:
+            written = os.write(fd, view)
+        except BlockingIOError:
+            select.select([], [fd], [])
+            continue
+        view = view[written:]
+
+
+def read_master(master_fd: int) -> bytes | None:
+    """Output of the child: None if there is none yet, b"" once the PTY is closed."""
+    try:
+        return os.read(master_fd, 65536)
+    except BlockingIOError:
+        return None
+    except OSError:  # EIO: every slave descriptor is closed
+        return b""
+
+
+def flush_input(master_fd: int, pending: bytearray) -> None:
+    """Write queued input to the child as far as its PTY takes it, without blocking.
+
+    The input queue of a macOS PTY holds about 1 KB. A blocking write that waits
+    for the child to read stops this loop from reading the child's output, and
+    a child that waits for its output to be read (tcsetattr TCSADRAIN when it
+    leaves raw mode, see terminate_child) never reads again.
+    """
+    while pending:
+        try:
+            written = os.write(master_fd, pending)
+        except BlockingIOError:
+            return
+        except OSError:
+            pending.clear()
+            return
+        del pending[:written]
+
+
+def terminate_child(pid: int, master_fd: int, stdout_fd: int) -> None:
+    """SIGTERM the child, SIGKILL its process group after KILL_GRACE.
+
+    Keep relaying its output meanwhile. On SIGTERM Claude writes the sequences
+    that restore the terminal and leaves raw mode with tcsetattr(TCSADRAIN). On
+    macOS that call, and the close of the terminal when the session leader
+    exits (even after SIGKILL), block until the master side has read every
+    byte; Linux returns at once. A plain waitpid() here waits forever on macOS,
+    with the pane frozen and Ctrl+Y doing nothing.
+    """
+    for sig in (signal.SIGCONT, signal.SIGTERM):  # SIGCONT: a stopped child
         try:
             os.kill(pid, sig)
         except ProcessLookupError:
-            return
+            break
+    deadline = time.monotonic() + KILL_GRACE
+    killed = False
+    master_open = True
+    while True:
         try:
-            os.waitpid(pid, 0)
-            return
+            done, _ = os.waitpid(pid, os.WNOHANG)
         except ChildProcessError:
             return
-        except InterruptedError:
-            continue
+        if done:
+            return
+        now = time.monotonic()
+        if now >= deadline:
+            if killed:
+                return  # never hang the pane on a child that will not go
+            killed = True
+            deadline = now + EXIT_WAIT
+            try:
+                os.killpg(pid, signal.SIGKILL)  # pty.fork: the child leads its own group
+            except OSError:
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except OSError:
+                    pass
+        if master_open and select.select([master_fd], [], [], 0.05)[0]:
+            output = read_master(master_fd)
+            if output:
+                write_all(stdout_fd, output)
+            elif output == b"":
+                master_open = False
+        elif not master_open:
+            time.sleep(0.05)
 
 
 def clear_zellij_pane() -> None:
@@ -159,6 +239,8 @@ def main() -> int:
     signal.signal(signal.SIGWINCH, handle_sigwinch)
     apply_winsize(master_fd, get_winsize(stdin_fd))
     tty.setraw(stdin_fd)
+    os.set_blocking(master_fd, False)
+    pending = bytearray()  # input the child has not taken yet
 
     try:
         while True:
@@ -171,40 +253,37 @@ def main() -> int:
                 except ProcessLookupError:
                     pass
 
-            readable, _, _ = select.select([stdin_fd, master_fd], [], [], 0.25)
-            if not readable:
-                continue
+            writers = [master_fd] if pending else []
+            readable, _, _ = select.select([stdin_fd, master_fd], writers, [], 0.25)
 
             if stdin_fd in readable:
                 data = os.read(stdin_fd, 1024)
                 if not data:
-                    terminate_child(pid)
+                    terminate_child(pid, master_fd, stdout_fd)
                     return 0
 
                 reboot_key = find_key(data, REBOOT_KEY)
                 if reboot_key is not None:
-                    prefix = data[: reboot_key[0]]
-                    if prefix:
-                        os.write(master_fd, prefix)
-                    terminate_child(pid)
+                    pending += data[: reboot_key[0]]
+                    flush_input(master_fd, pending)
+                    terminate_child(pid, master_fd, stdout_fd)
                     restore_tty(stdin_fd, old_tty)
                     clear_zellij_pane()
                     os.write(stdout_fd, KITTY_KEYBOARD_POP)
                     os.write(stdout_fd, b"\r\n[claude-zellij] rebooting current Claude session...\r\n")
                     os.execv(wrapper, [wrapper, "--zellij-marker", marker, *wrapper_args])
 
-                os.write(master_fd, data)
+                if len(pending) < MAX_PENDING_INPUT:
+                    pending += data
+
+            flush_input(master_fd, pending)
 
             if master_fd in readable:
-                try:
-                    output = os.read(master_fd, 4096)
-                except OSError:
-                    output = b""
-
-                if not output:
+                output = read_master(master_fd)
+                if output == b"":
                     return wait_exit_code(pid)
-
-                os.write(stdout_fd, output)
+                if output:
+                    write_all(stdout_fd, output)
     finally:
         restore_tty(stdin_fd, old_tty)
         try:
