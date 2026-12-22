@@ -50,7 +50,7 @@ Run the wrappers instead of the plain commands. They take the same arguments.
 
 ```bash
 claude-zellij                 # also: claude-zellij --model sonnet, --dangerously-skip-permissions, ...
-codex-zellij                  # also: codex-zellij --full-auto, resume, fork
+codex-zellij                  # also: codex-zellij --full-auto
 opencode-zellij               # also: opencode-zellij -m <model>, <project dir>
 ssh-zellij user@host          # anything ssh accepts
 ```

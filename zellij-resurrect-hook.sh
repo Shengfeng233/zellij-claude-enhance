@@ -58,7 +58,7 @@ is_uuid() {
 
 codex_flag_takes_value() {
     case "$1" in
-        -c|--config|-i|--image|-m|--model|--local-provider|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|--add-dir|--enable|--disable)
+        -c|--config|-i|--image|-m|--model|--local-provider|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|--add-dir|--enable|--disable|--remote|--remote-auth-token-env)
             return 0
             ;;
         *)
@@ -73,7 +73,6 @@ build_codex_resume_last() {
     if [[ ${#cd_args[@]} -gt 0 ]]; then
         args+=("${cd_args[@]}")
     fi
-    args+=(--no-alt-screen)
     print_cmd "${args[@]}"
 }
 
@@ -192,10 +191,10 @@ case "$cmd" in
 esac
 
 # --- Codex (bare, without wrapper) ---
-# Best-effort: "codex resume --last --no-alt-screen" (filters by CWD).
+# Best-effort: "codex resume --last" (filters by CWD).
 # Preserve -C/--cd because "resume --last" uses cwd-based lookup.
 # Subcommands (exec, review, login, etc.) pass through unchanged.
-codex_subcommands="exec e review login logout mcp mcp-server app-server completion sandbox debug apply a resume fork cloud features help"
+codex_subcommands="agents exec e review login logout mcp mcp-server plugin app-server remote-control completion update doctor sandbox debug apply a cloud resume fork queue archive delete unarchive migrate-rollouts migrate-nfs-db exec-server features help"
 
 case "$cmd" in
     codex\ *)
@@ -250,17 +249,7 @@ case "$cmd" in
 
             for subcmd in $codex_subcommands; do
                 if [[ "$first_non_flag" == "$subcmd" ]]; then
-                    if [[ "$subcmd" == resume || "$subcmd" == fork ]]; then
-                        # Keep the explicit session/picker and all arguments,
-                        # but use the same scrollback renderer as the wrapper.
-                        inline_args=()
-                        if [[ " ${words[*]} " != *" --no-alt-screen "* ]]; then
-                            inline_args+=(--no-alt-screen)
-                        fi
-                        print_cmd "${words[0]}" "${inline_args[@]}" "${words[@]:1}"
-                    else
-                        echo "$cmd"
-                    fi
+                    echo "$cmd"
                     exit 0
                 fi
             done

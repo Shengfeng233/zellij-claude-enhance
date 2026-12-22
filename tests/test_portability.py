@@ -132,6 +132,9 @@ class ClaudeWrapperTests(ScratchHome):
         self.assertEqual((marker_dir / LOWER_UUID).read_text().strip(), LIVE_SID)
 
 
+CODEX_SID = "01a29c72-32d9-7d62-8b04-3bcfb54ed2e3"
+
+
 class CodexWrapperTests(ScratchHome):
     def setUp(self):
         super().setUp()
@@ -141,27 +144,46 @@ class CodexWrapperTests(ScratchHome):
     def argv(self):
         return self.log.read_text().split()
 
+    def store_session(self, sid, rollout=True):
+        self.markers.mkdir(parents=True)
+        (self.markers / "m").write_text(sid + "\n")
+        if rollout:
+            day = self.home / ".codex/sessions/2026/12/22"
+            day.mkdir(parents=True)
+            (day / f"rollout-2026-12-22T10-00-00-{sid}.jsonl").write_text("{}\n")
+
     def test_fresh_without_arguments(self):
         self.run_script(REPO / "codex-zellij")
-        self.assertEqual(self.argv(), ["--no-alt-screen"])
+        self.assertEqual(self.argv(), [])
+
+    def test_fresh_keeps_arguments(self):
+        self.run_script(REPO / "codex-zellij", "-m", "o3", "fix it")
+        self.assertEqual(self.argv(), ["-m", "o3", "fix", "it"])
 
     def test_resume_without_arguments(self):
-        self.markers.mkdir(parents=True)
-        (self.markers / "m").write_text("sess-1\n")
+        self.store_session(CODEX_SID)
         self.run_script(REPO / "codex-zellij", "--zellij-marker", "m")
-        self.assertEqual(self.argv(), ["resume", "sess-1", "--no-alt-screen"])
+        self.assertEqual(self.argv(), ["resume", CODEX_SID])
 
     def test_resume_keeps_cd(self):
-        self.markers.mkdir(parents=True)
-        (self.markers / "m").write_text("sess-1\n")
+        self.store_session(CODEX_SID)
         self.run_script(REPO / "codex-zellij", "--zellij-marker", "m", "-m", "o3", "-C", "/tmp")
-        self.assertEqual(self.argv(), ["resume", "sess-1", "-C", "/tmp", "--no-alt-screen"])
+        self.assertEqual(self.argv(), ["resume", CODEX_SID, "-C", "/tmp"])
 
-    def test_empty_marker_resumes_last(self):
+    def test_deleted_session_starts_fresh(self):
+        self.store_session(CODEX_SID, rollout=False)
+        self.run_script(REPO / "codex-zellij", "--zellij-marker", "m", "-m", "o3")
+        self.assertEqual(self.argv(), ["-m", "o3"])
+
+    def test_empty_marker_starts_fresh(self):
         self.markers.mkdir(parents=True)
         (self.markers / "m").write_text("")
         self.run_script(REPO / "codex-zellij", "--zellij-marker", "m")
-        self.assertEqual(self.argv(), ["resume", "--last", "--no-alt-screen"])
+        self.assertEqual(self.argv(), [])
+
+    def test_subcommand_passes_through(self):
+        self.run_script(REPO / "codex-zellij", "resume", "--last")
+        self.assertEqual(self.argv(), ["resume", "--last"])
 
 
 class OpencodeWrapperTests(ScratchHome):

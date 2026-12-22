@@ -381,11 +381,10 @@ echo ""
 echo "=== Installation complete ==="
 echo "Use 'claude-zellij' instead of 'claude' for guaranteed session recovery."
 echo "Inside a claude-zellij pane, press Ctrl+Y to reboot Claude into the same conversation."
-echo "Use 'codex-zellij' instead of 'codex' for session recovery and inline mode."
+echo "Use 'codex-zellij' instead of 'codex' for per-pane session recovery."
 if [[ -f "$BIN_DIR/ssh-zellij" ]]; then
     echo "Use 'ssh-zellij <host>' instead of 'ssh <host>': Ctrl+Y reconnects a dead or hung pane,"
     echo "and lost connections reconnect automatically."
 fi
 echo "Use 'opencode-zellij' instead of 'opencode' for per-pane session recovery via opencode -s."
-echo "Normal Codex formatting with mouse scrolling requires Zellij >= 0.44.1 (tested: 0.46.1)."
-echo "Use ./upgrade-zellij.sh to install the tested release; existing servers must be recreated."
+echo "Use ./upgrade-zellij.sh to install the tested Zellij release (0.46.1); existing servers must be recreated."

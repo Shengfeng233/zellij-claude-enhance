@@ -1,41 +1,32 @@
 #!/usr/bin/env bash
 # codex-zellij
-# Start Codex sessions inside Zellij with per-pane recovery support.
+# Run Codex in a Zellij pane so that the pane resumes its own Codex session
+# after Zellij restarts (crash, WSL shutdown, kill -9). Codex itself runs
+# unchanged: no extra flags, no rendering changes.
 #
-# Unlike Claude, Codex doesn't support --session-id. This wrapper works around
-# that by:
-#   1. Generating a marker UUID and embedding it in its own command line (re-exec)
-#   2. Capturing the Codex session ID from session_index.jsonl or history.jsonl
-#   3. On resurrection, looking up the stored session ID and running codex resume
-#
-# Zellij serializes the pane command. If it discovers "codex-zellij --zellij-marker
-# <uuid> ...", the wrapper handles resume. If it discovers "codex ..." instead,
-# the hook falls back to "codex resume --last".
+# Codex has no --session-id, so the wrapper:
+#   1. Generates a marker UUID and re-execs itself with --zellij-marker <uuid>,
+#      which puts the marker in the command line Zellij serializes.
+#   2. Runs codex as a child (not exec), so the wrapper stays the pane command.
+#   3. Records the id of the session Codex creates in this pane, keyed by the
+#      marker.
+#   4. When Zellij resurrects the pane, runs `codex resume <id>`.
 
 set -euo pipefail
 
-COLOR_ENV="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/zellij-color-env.sh"
-if [[ -f "$COLOR_ENV" ]]; then source "$COLOR_ENV"; fi
-
 MARKER_DIR="$HOME/.local/share/codex-zellij/markers"
+CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
+UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
 
-# Non-interactive/admin subcommands pass through unchanged.
-# Interactive resume/fork use inline mode with Codex's normal rich rendering.
-# Zellij >= 0.44.1 preserves scrollback from its partial DEC scroll regions.
-readonly NON_INTERACTIVE_SUBCOMMANDS="exec e review login logout mcp mcp-server app-server completion sandbox debug apply a cloud features help"
-readonly INTERACTIVE_SUBCOMMANDS="resume fork"
-
-# Flags that indicate non-interactive invocations
-readonly PASSTHROUGH_FLAGS="-h --help -V --version"
+# Any subcommand (or help/version) is run as is, without recovery.
+readonly SUBCOMMANDS="agents exec e review login logout mcp mcp-server plugin app-server remote-control completion update doctor sandbox debug apply a cloud resume fork queue archive delete unarchive migrate-rollouts migrate-nfs-db exec-server features help"
 
 codex_flag_takes_value() {
     case "$1" in
-        -c|--config|-i|--image|-m|--model|--local-provider|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|--add-dir|--enable|--disable)
-            return 0
-            ;;
+        -c|--config|-i|--image|-m|--model|--local-provider|-p|--profile|-s|--sandbox|-a|--ask-for-approval|-C|--cd|--add-dir|--enable|--disable|--remote|--remote-auth-token-env)
+            return 0 ;;
         *)
-            return 1
-            ;;
+            return 1 ;;
     esac
 }
 
@@ -44,109 +35,7 @@ new_uuid() {
     uuidgen | tr '[:upper:]' '[:lower:]'
 }
 
-# Read lines into the array named $1 (mapfile needs bash 4; macOS has 3.2).
-read_lines_into() {
-    local __name="$1" __line
-    eval "$__name=()"
-    while IFS= read -r __line; do
-        eval "$__name+=(\"\$__line\")"
-    done
-}
-
-contains_word() {
-    local needle="$1"
-    shift
-    local item
-    for item in $*; do
-        [[ "$item" == "$needle" ]] && return 0
-    done
-    return 1
-}
-
-codex_cd_args() {
-    local args=("$@")
-    local cd_args=()
-    local skip_next=false
-    local expecting_cd_value=false
-
-    for arg in ${args[@]+"${args[@]}"}; do
-        if $skip_next; then
-            if $expecting_cd_value; then
-                cd_args+=("$arg")
-                expecting_cd_value=false
-            fi
-            skip_next=false
-            continue
-        fi
-
-        case "$arg" in
-            --cd=*)
-                cd_args+=("$arg")
-                ;;
-            -C|--cd)
-                cd_args+=("$arg")
-                skip_next=true
-                expecting_cd_value=true
-                ;;
-            -*)
-                if codex_flag_takes_value "$arg"; then
-                    skip_next=true
-                fi
-                ;;
-        esac
-    done
-
-    if [[ ${#cd_args[@]} -gt 0 ]]; then
-        printf '%s\n' "${cd_args[@]}"
-    fi
-}
-
-run_codex_inline() {
-    local args=("$@")
-    local has_no_alt_screen=false
-    local arg
-
-    for arg in ${args[@]+"${args[@]}"}; do
-        if [[ "$arg" == "--no-alt-screen" ]]; then
-            has_no_alt_screen=true
-            break
-        fi
-    done
-
-    if $has_no_alt_screen; then
-        codex ${args[@]+"${args[@]}"}
-    else
-        codex --no-alt-screen ${args[@]+"${args[@]}"}
-    fi
-}
-
-run_interactive_subcommand() {
-    local index="$1"
-    shift
-    local args=("$@")
-    local has_no_alt_screen=false
-    local arg
-
-    for arg in "${args[@]}"; do
-        if [[ "$arg" == "--no-alt-screen" ]]; then
-            has_no_alt_screen=true
-            break
-        fi
-    done
-
-    if $has_no_alt_screen; then
-        exec codex "${args[@]}"
-    fi
-
-    local new_args=(
-        "${args[@]:0:$((index + 1))}"
-        --no-alt-screen
-        "${args[@]:$((index + 1))}"
-    )
-    exec codex "${new_args[@]}"
-}
-
-# --- Parse --zellij-marker (our internal flag, not a codex flag) ---
+# --- Split off our own --zellij-marker ---
 MARKER=""
 ARGS=()
 while [[ $# -gt 0 ]]; do
@@ -162,55 +51,34 @@ done
 # which includes the bash 3.2 that macOS ships as /bin/bash.
 set -- ${ARGS[@]+"${ARGS[@]}"}
 
-# --- Check for passthrough flags and subcommands ---
-args=("$@")
-first_non_flag=""
-first_non_flag_index=-1
+# --- Scan arguments: passthrough cases and the working directory ---
+CD_ARGS=()
+WORKDIR=""
 skip_next=false
-for ((i = 0; i < ${#args[@]}; i++)); do
-    arg="${args[i]}"
-
+cd_value=false
+for arg in "$@"; do
     if $skip_next; then
+        if $cd_value; then CD_ARGS+=("$arg"); WORKDIR="$arg"; cd_value=false; fi
         skip_next=false
         continue
     fi
-
-    for flag in $PASSTHROUGH_FLAGS; do
-        [[ "$arg" == "$flag" ]] && exec codex ${args[@]+"${args[@]}"}
-    done
-
     case "$arg" in
-        --)
-            if ((i + 1 < ${#args[@]})); then
-                first_non_flag="${args[i + 1]}"
-                first_non_flag_index=$((i + 1))
-            fi
-            break
-            ;;
-        --*=*)
-            ;;
-        -*)
-            if codex_flag_takes_value "$arg"; then
-                skip_next=true
-            fi
-            ;;
+        -h|--help|-V|--version) exec codex "$@" ;;
+        --) break ;;
+        --cd=*) CD_ARGS+=("$arg"); WORKDIR="${arg#--cd=}" ;;
+        -C|--cd) CD_ARGS+=("$arg"); skip_next=true; cd_value=true ;;
+        --*=*) ;;
+        -*) codex_flag_takes_value "$arg" && skip_next=true ;;
         *)
-            first_non_flag="$arg"
-            first_non_flag_index=$i
-            break
+            for sub in $SUBCOMMANDS; do
+                [[ "$arg" == "$sub" ]] && exec codex "$@"
+            done
+            break  # a prompt
             ;;
     esac
 done
 
-if [[ -n "$first_non_flag" ]] && contains_word "$first_non_flag" "$NON_INTERACTIVE_SUBCOMMANDS"; then
-    exec codex ${args[@]+"${args[@]}"}
-fi
-
-if [[ -n "$first_non_flag" ]] && contains_word "$first_non_flag" "$INTERACTIVE_SUBCOMMANDS"; then
-    run_interactive_subcommand "$first_non_flag_index" "${args[@]}"
-fi
-
-# --- First invocation: generate marker and re-exec to embed it ---
+# --- First invocation: embed a marker in our command line ---
 if [[ -z "$MARKER" ]]; then
     MARKER="$(new_uuid)"
     exec "$0" --zellij-marker "$MARKER" "$@"
@@ -218,103 +86,50 @@ fi
 
 mkdir -p "$MARKER_DIR"
 MARKER_FILE="$MARKER_DIR/$MARKER"
+find "$MARKER_DIR" -type f -mtime +45 -delete 2>/dev/null || true
 
-# --- Resurrection: stored session ID exists ---
-if [[ -f "$MARKER_FILE" ]]; then
-    SESSION_ID="$(cat "$MARKER_FILE")"
-    read_lines_into CD_ARGS < <(codex_cd_args "$@")
-    if [[ -n "$SESSION_ID" ]]; then
-        exec codex resume "$SESSION_ID" ${CD_ARGS[@]+"${CD_ARGS[@]}"} --no-alt-screen
-    fi
-    # Marker file empty — fall back
-    exec codex resume --last ${CD_ARGS[@]+"${CD_ARGS[@]}"} --no-alt-screen
+# --- Resurrected pane: resume its session ---
+# A pane that never got a session recorded (Codex was closed before the first
+# prompt), or whose session Codex has since deleted or archived, starts fresh.
+SESSION_ID="$(cat "$MARKER_FILE" 2>/dev/null || true)"
+if [[ -n "$SESSION_ID" ]] \
+    && [[ -n "$(find "$CODEX_DIR/sessions" -name "rollout-*-$SESSION_ID.jsonl" 2>/dev/null | head -n 1)" ]]; then
+    exec codex resume "$SESSION_ID" ${CD_ARGS[@]+"${CD_ARGS[@]}"}
 fi
 
-# --- Fresh start: capture session ID in background, then run codex ---
-# Codex has written session ids to different places over time:
-#   rollout files: ~/.codex/sessions/YYYY/MM/DD/rollout-<time>-<id>.jsonl,
-#                  whose first line records the session's cwd
-#   older:         ~/.codex/session_index.jsonl  (lines like {"id":"..."})
-#   newer:         ~/.codex/history.jsonl        (lines like {"session_id":"..."},
-#                  written per prompt; 0.163 no longer updates the index)
-# A new rollout file for this pane's working directory is the precise signal:
-# the index files carry no cwd, so two panes starting Codex at once could take
-# each other's id. They are the fallback when there is no rollout tree.
-CODEX_DIR="${CODEX_HOME:-$HOME/.codex}"
-INDEX_FILES=(
-    "$CODEX_DIR/session_index.jsonl"
-    "$CODEX_DIR/history.jsonl"
-)
-
-extract_session_ids() {
-    local file="$1"
-    [[ -f "$file" ]] || return 0
-    grep -oE '"(session_id|id)":"[^"]*"' "$file" 2>/dev/null \
-        | sed 's/.*":"//; s/"$//' \
-        | LC_ALL=C sort -u || true
-}
-
-# The directory Codex runs in: -C/--cd if given, else ours.
-codex_workdir() {
-    local dir="" arg next=false cd_args=()
-    read_lines_into cd_args < <(codex_cd_args "$@")
-    for arg in ${cd_args[@]+"${cd_args[@]}"}; do
-        if $next; then dir="$arg"; next=false; continue; fi
-        case "$arg" in
-            -C|--cd) next=true ;;
-            --cd=*) dir="${arg#--cd=}" ;;
-        esac
-    done
-    (cd "${dir:-.}" 2>/dev/null && pwd -P) || pwd -P
-}
-
-WORKDIR="$(codex_workdir "$@")"
+# --- Fresh start: record the session Codex creates in this pane ---
+# Codex writes each session to $CODEX_DIR/sessions/YYYY/MM/DD/
+# rollout-<time>-<id>.jsonl; the first line records its cwd. Take the first
+# rollout file that did not exist at launch and belongs to this directory,
+# so two panes starting Codex at once don't take each other's session.
+WORKDIR="$( (cd "${WORKDIR:-.}" 2>/dev/null && pwd -P) || pwd -P)"
 WATCH_DIR="$(mktemp -d)"
-BEFORE_IDS="$WATCH_DIR/before-ids"
-for f in "${INDEX_FILES[@]}"; do
-    extract_session_ids "$f"
-done | LC_ALL=C sort -u > "$BEFORE_IDS"
-# Sessions whose rollout files already exist: resuming one elsewhere appends
-# to its file, which makes it newer than the stamp without being ours.
 find "$CODEX_DIR/sessions" -name 'rollout-*.jsonl' 2>/dev/null \
-    | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.jsonl$' \
-    | sed 's/\.jsonl$//' > "$WATCH_DIR/seen" || true
+    | grep -oE "$UUID_RE\.jsonl$" | sed 's/\.jsonl$//' > "$WATCH_DIR/seen" || true
 touch "$WATCH_DIR/stamp"
+rm -f "$MARKER_FILE"
 WRAPPER_PID=$$
 
-# Background watcher: polls for this pane's new session and stores its id.
-# Codex may create the session only with the first prompt, so keep watching
-# while Codex runs (up to 30 min).
 (
-    trap '' INT TERM HUP  # Don't die from signals meant for codex
+    trap '' INT TERM HUP  # signals meant for codex
     trap 'rm -rf "$WATCH_DIR"' EXIT
+    # Codex may create the session only with the first prompt: watch while it
+    # runs, up to 30 min.
     for _ in $(seq 1 1800); do
         kill -0 "$WRAPPER_PID" 2>/dev/null || break
-        NEW_ID=""
-        if [[ -d "$CODEX_DIR/sessions" ]]; then
-            # Rollout files changed since launch that did not exist before.
-            while IFS= read -r rollout; do
-                [[ -n "$rollout" ]] || continue
-                id="$(basename "$rollout" .jsonl | grep -oE '[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' || true)"
-                [[ -n "$id" ]] || continue
-                grep -qxF "$id" "$WATCH_DIR/seen" 2>/dev/null && continue
-                if head -n 1 "$rollout" 2>/dev/null | grep -qF "\"cwd\":\"$WORKDIR\""; then
-                    NEW_ID="$id"
-                    break
-                fi
-            done < <(find "$CODEX_DIR/sessions" -name 'rollout-*.jsonl' -newer "$WATCH_DIR/stamp" 2>/dev/null)
-        else
-            NEW_ID="$(for f in "${INDEX_FILES[@]}"; do extract_session_ids "$f"; done \
-                | LC_ALL=C sort -u | LC_ALL=C comm -23 - "$BEFORE_IDS" | head -1 || true)"
-        fi
-        if [[ -n "$NEW_ID" ]]; then
-            echo "$NEW_ID" > "$MARKER_FILE"
-            break
-        fi
+        while IFS= read -r rollout; do
+            id="$(basename "$rollout" .jsonl | grep -oE "$UUID_RE$" || true)"
+            [[ -n "$id" ]] || continue
+            grep -qxF "$id" "$WATCH_DIR/seen" && continue
+            if head -n 1 "$rollout" 2>/dev/null | grep -qF "\"cwd\":\"$WORKDIR\""; then
+                echo "$id" > "$MARKER_FILE"
+                exit 0
+            fi
+        done < <(find "$CODEX_DIR/sessions" -name 'rollout-*.jsonl' -newer "$WATCH_DIR/stamp" 2>/dev/null)
         sleep 1
     done
 ) &
 disown
 
-# Run codex in foreground (not exec — so Zellij may serialize "codex-zellij")
-run_codex_inline "$@"
+# Not exec: the wrapper must stay the pane command Zellij serializes.
+codex "$@"
