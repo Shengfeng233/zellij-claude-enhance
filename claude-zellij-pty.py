@@ -14,6 +14,7 @@ import sys
 import termios
 import time
 import tty
+from pathlib import Path
 
 
 REBOOT_KEY = 0x19  # Ctrl+Y
@@ -79,6 +80,56 @@ def apply_winsize(fd: int, winsize: bytes | None) -> None:
         return
     try:
         fcntl.ioctl(fd, termios.TIOCSWINSZ, winsize)
+    except OSError:
+        pass
+
+
+MARKER_RE = re.compile(r"[0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+ANSI_ESCAPE = re.compile(rb"\x1b\[[0-9;?]*[ -/]*[@-~]")
+RESUME_HINT = re.compile(
+    rb"Resume this session with:\s*claude\s+--resume\s+"
+    rb"([0-9a-fA-F]{8}(?:-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12})"
+)
+
+
+def marker_path(marker: str) -> Path | None:
+    if not MARKER_RE.fullmatch(marker):
+        return None
+    return Path.home() / ".local/share/claude-zellij/markers" / marker
+
+
+def record_tty(marker: str) -> None:
+    """Name of the inner PTY's slave, for the watcher to find Claude by.
+
+    A session switch that opens another folder's session can replace Claude
+    with a new process that is no longer a child of the proxy; it still holds
+    this PTY.
+    """
+    path = marker_path(marker)
+    if path is None:
+        return
+    try:
+        path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+        path.with_name(path.name + ".tty").write_text(os.ttyname(0) + "\n")
+    except OSError:
+        pass
+
+
+def resume_hint(output: bytes) -> str:
+    """Session ID from the hint Claude prints on exit: it is always the current one."""
+    found = RESUME_HINT.search(ANSI_ESCAPE.sub(b"", output))
+    return found.group(1).decode() if found else ""
+
+
+def remember_hint(marker: str, sid: str) -> None:
+    """Store the ID Claude named on exit: the watcher may have missed a switch."""
+    path = marker_path(marker)
+    if path is None or not MARKER_RE.fullmatch(sid):
+        return
+    try:
+        if path.read_text().strip() == sid:
+            return
+        path.write_text(sid + "\n")
     except OSError:
         pass
 
@@ -234,6 +285,7 @@ def main() -> int:
 
     pid, master_fd = pty.fork()
     if pid == 0:
+        record_tty(marker)
         os.execvp(child_cmd[0], child_cmd)
 
     signal.signal(signal.SIGWINCH, handle_sigwinch)
@@ -241,6 +293,7 @@ def main() -> int:
     tty.setraw(stdin_fd)
     os.set_blocking(master_fd, False)
     pending = bytearray()  # input the child has not taken yet
+    tail = b""
 
     try:
         while True:
@@ -281,9 +334,11 @@ def main() -> int:
             if master_fd in readable:
                 output = read_master(master_fd)
                 if output == b"":
+                    remember_hint(marker, resume_hint(tail))
                     return wait_exit_code(pid)
                 if output:
                     write_all(stdout_fd, output)
+                    tail = (tail + output)[-65536:]
     finally:
         restore_tty(stdin_fd, old_tty)
         try:

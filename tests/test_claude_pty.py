@@ -182,5 +182,51 @@ class RebootTests(unittest.TestCase):
             os.close(fd)
             os.waitpid(pid, 0)
 
+class HintTests(unittest.TestCase):
+    def test_resume_hint_parsing(self):
+        sid = "6c09dc31-11fd-435c-9748-5b3e758b08ef"
+        parse = proxy.resume_hint
+        self.assertEqual(parse(b"bye\r\nResume this session with:\r\nclaude --resume " + sid.encode() + b"\r\n"), sid)
+        styled = (b"\x1b[2mResume this session with:\x1b[0m\r\n  \x1b[36mclaude\x1b[0m --resume "
+                  + sid.encode() + b"\r\n")
+        self.assertEqual(parse(styled), sid)
+        self.assertEqual(parse(b"Resume this session with:\r\nclaude --resume not-a-uuid"), "")
+        self.assertEqual(parse(b"no hint here"), "")
+
+    def test_marker_takes_session_from_exit_hint(self):
+        # The watcher can lag behind a session switch; the hint Claude prints
+        # on exit names the conversation it was actually in.
+        marker = "12345678-1234-1234-1234-123456789abc"
+        old, new = "aaaaaaaa-0000-0000-0000-000000000001", "bbbbbbbb-0000-0000-0000-000000000002"
+        with tempfile.TemporaryDirectory() as home:
+            markers = Path(home) / ".local/share/claude-zellij/markers"
+            markers.mkdir(parents=True)
+            (markers / marker).write_text(old + "\n")
+            env = {k: v for k, v in os.environ.items() if not k.startswith("ZELLIJ")}
+            env["HOME"] = home
+            child = (sys.executable, "-c",
+                     "import sys; sys.stdout.write('\\r\\nResume this session with:\\r\\n"
+                     "claude --resume " + new + "\\r\\n'); sys.stdout.flush()")
+            pid, fd = pty.fork()
+            if pid == 0:
+                os.execve("/usr/bin/env", ["env", "python3", str(TOOL), "--wrapper", "/bin/true",
+                                           "--marker", marker, "--", *child], env)
+            try:
+                deadline = time.monotonic() + 8
+                while time.monotonic() < deadline:
+                    if select.select([fd], [], [], 0.1)[0]:
+                        try:
+                            if not os.read(fd, 4096):
+                                break
+                        except OSError:
+                            break
+            finally:
+                os.close(fd)
+                os.waitpid(pid, 0)
+            self.assertEqual((markers / marker).read_text().strip(), new)
+            tty_file = markers / (marker + ".tty")
+            self.assertTrue(tty_file.read_text().strip().startswith("/dev/"))
+
+
 if __name__ == "__main__":
     unittest.main()

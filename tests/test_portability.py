@@ -12,6 +12,7 @@ import platform
 import pty
 import select
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
@@ -130,6 +131,86 @@ class ClaudeWrapperTests(ScratchHome):
         self.run_in_pty([])
         marker_dir = self.home / ".local/share/claude-zellij/markers"
         self.assertEqual((marker_dir / LOWER_UUID).read_text().strip(), LIVE_SID)
+
+    @unittest.skipUnless(Path("/proc/self/fd").is_dir(),
+                         "the watcher finds a relaunched Claude by /proc/<pid>/fd on Linux")
+    def test_watcher_follows_relaunched_claude_by_tty(self):
+        # A session switch that opens another folder's session restarts Claude
+        # as a new process, no longer a child of the proxy, while the old one
+        # stays an unreaped zombie with its registry frozen on the old session.
+        old_sid = "11111111-2222-4333-8444-555555555555"
+        new_sid = "66666666-7777-4888-9999-aaaaaaaaaaaa"
+        registry = self.home / ".claude/sessions"
+        registry.mkdir(parents=True)
+        second = self.root / "second.py"
+        second.write_text(
+            "import json, os, signal, time\n"
+            "from pathlib import Path\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+            "try:\n    os.setsid()\nexcept OSError:\n    pass\n"
+            f"Path({str(registry)!r}, f'{{os.getpid()}}.json').write_text(json.dumps({{'sessionId': {new_sid!r}}}))\n"
+            "time.sleep(30)\n"
+        )
+        claude = self.stubs / "claude"
+        claude.write_text(
+            "#!/usr/bin/env python3\n"
+            "import json, os, signal, subprocess, sys, time\n"
+            "from pathlib import Path\n"
+            "args = sys.argv[1:]\n"
+            "sid = args[args.index('--session-id') + 1] if '--session-id' in args else 'missing'\n"
+            f"registry = Path({str(registry)!r})\n"
+            "(registry / f'{os.getpid()}.json').write_text(json.dumps({'sessionId': sid}))\n"
+            "print('READY', flush=True)\n"
+            "while sys.stdin.readline().strip() != 'quit':\n    pass\n"
+            "signal.signal(signal.SIGHUP, signal.SIG_IGN)\n"
+            f"subprocess.Popen([sys.executable, {str(second)!r}])\n"
+        )
+        claude.chmod(0o755)
+        marker_dir = self.home / ".local/share/claude-zellij/markers"
+        marker_file = marker_dir / LOWER_UUID
+        pid, fd = pty.fork()
+        if pid == 0:
+            os.chdir(self.root)
+            os.execve(str(REPO / "claude-zellij"), [str(REPO / "claude-zellij")], self.env)
+
+        def cleanup():
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            for entry in registry.glob("*.json"):
+                try:
+                    os.kill(int(entry.stem), signal.SIGKILL)
+                except (OSError, ValueError):
+                    pass
+            try:
+                os.waitpid(pid, 0)
+            except ChildProcessError:
+                pass
+
+        self.addCleanup(cleanup)
+        try:
+            output = b""
+            deadline = time.monotonic() + 15
+            while b"READY" not in output and time.monotonic() < deadline:
+                if select.select([fd], [], [], 0.1)[0]:
+                    try:
+                        output += os.read(fd, 4096)
+                    except OSError:
+                        break
+            self.assertIn(b"READY", output, output.decode(errors="replace"))
+            self.assertEqual(marker_file.read_text().strip(), LOWER_UUID)
+            os.write(fd, b"quit\r")
+            deadline = time.monotonic() + 15
+            while time.monotonic() < deadline and marker_file.read_text().strip() != new_sid:
+                if select.select([fd], [], [], 0.1)[0]:
+                    try:
+                        os.read(fd, 4096)
+                    except OSError:
+                        pass
+            self.assertEqual(marker_file.read_text().strip(), new_sid)
+        finally:
+            os.close(fd)
 
 
 CODEX_SID = "01a29c72-32d9-7d62-8b04-3bcfb54ed2e3"
