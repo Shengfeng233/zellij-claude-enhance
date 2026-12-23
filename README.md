@@ -17,6 +17,7 @@ When Zellij crashes, WSL shuts down or the server is killed, Zellij can bring th
 | **Ctrl+Y in Claude** | Restarts Claude in place, in the same conversation, so it picks up changed settings, `CLAUDE.md` or MCP servers. |
 | **Ctrl+Y in ssh** | `ssh-zellij` drops a frozen connection and reconnects in the same pane; lost connections reconnect by themselves. Inside Zellij, a typed `ssh` runs `ssh-zellij`. |
 | **Status bar fixes** | Keeps the status bar at the bottom after a session is restored, and adds the missing **Move Tab** (`Alt i` / `Alt o`) hint. |
+| **Agent badges** | Optional Zellij build that marks each pane's agent (`✻ claude`, `◎ codex`, `▲ agy`, `◇ opencode`) at the right end of the frame, next to the session name. |
 | **Zellij upgrade** | `upgrade-zellij.sh` installs a checksum-verified Zellij 0.46.1, needed for full Codex scrollback. |
 
 ## Install
@@ -28,6 +29,7 @@ git clone https://github.com/Shengfeng233/zellij-claude-enhance.git
 cd zellij-claude-enhance
 ./upgrade-zellij.sh          # optional: Zellij 0.46.1 into ~/.local
 ./install.sh --with-layout   # or ./install.sh for recovery only
+./agent-badge/build.sh       # optional, after upgrade-zellij.sh: agent badges (~10 min build)
 ```
 
 Put `~/.local/bin` first on your PATH (in `~/.bashrc`, or `~/.zshrc` on macOS), then run `hash -r` or open a new terminal:
@@ -94,6 +96,18 @@ With `--with-layout`, new sessions use the `statusbar-fixed` layout, which keeps
 
 `./install.sh --with-layout --stock-status-bar` keeps the layout with Zellij's own bar.
 
+### Agent badges
+
+`./agent-badge/build.sh` builds Zellij with a small patch (`agent-badge/agent-badge.patch`) and makes it the Zellij new sessions use. Each pane running a coding agent gets a badge at the right end of its frame. The title on the left, which Claude and Codex set to the session name, is left alone:
+
+```
+┌ PR-Review ─────────────────────────────────────── ✻ claude ┐
+┌ ∴ LBM | JAX-melt ● ─────────────────────────────── ◎ codex ┐
+┌ ~/claude_code/zellij_improve ● ──────────────────── ▲ agy ┐
+```
+
+The badge follows the pane's foreground command, so it appears for an agent started from a shell too and disappears about a second after the agent exits. It needs git, curl and a C compiler; Rust is downloaded into a temporary directory. Running sessions keep their server until they are recreated. `./upgrade-zellij.sh` switches back to the stock release.
+
 ## How it works
 
 1. Each wrapper gives its pane a marker ID and puts it on its own command line, so Zellij saves `claude-zellij --zellij-marker <id>` with the session.
@@ -139,7 +153,7 @@ bash tests/ci/smoke.sh                     # real Zellij in a scratch HOME: inst
 RESURRECT_COMMAND="ssh host" ./zellij-resurrect-hook.sh   # try a hook rule
 ```
 
-CI runs all of these on Ubuntu and macOS. To rebuild the status bar for a new Zellij release, update `status-bar/ZELLIJ_VERSION` and run `./status-bar/build.sh`.
+CI runs all of these on Ubuntu and macOS. To rebuild the status bar for a new Zellij release, update `status-bar/ZELLIJ_VERSION` and run `./status-bar/build.sh`, then `./agent-badge/build.sh` if you use the badges.
 
 ## Uninstall
 

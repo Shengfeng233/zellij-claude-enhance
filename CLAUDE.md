@@ -16,6 +16,9 @@ Per-pane session recovery for Claude Code, Codex CLI and opencode running inside
 # Rebuild the Move Tab status bar after bumping status-bar/ZELLIJ_VERSION (temp Rust toolchain, ~3 min):
 ./status-bar/build.sh
 
+# Build and install Zellij with agent badges (after upgrade-zellij.sh; temp Rust toolchain, ~10 min):
+./agent-badge/build.sh
+
 # Regression tests (color environment, layout repair, ssh-zellij PTY proxy + hook rule, claude-zellij Ctrl+Y):
 python3 -m unittest discover -s tests -v
 
@@ -122,6 +125,14 @@ Zellij binds `MoveTab` to `Alt i` / `Alt o`, but the built-in status bar's hint 
 - Zellij keys permission grants by the bare plugin path in `~/.cache/zellij/permissions.kdl` (`$XDG_CACHE_HOME`). Without a grant the bar shows a y/n prompt in its one-row, unselectable pane that cannot be answered. `zellij-fix-statusbar.sh` therefore re-grants it on every run (dispatcher, hook, installer) while the plugin file exists.
 - `zellij-layout-repair.py --status-bar <wasm>` normalizes dead sessions' saved bars: the patched URL (with or without its role block) and 0.46's `zellij:bars { role "<bar>" }` are first turned into `zellij:<bar>` so the stock-template regexes still match, then every `zellij:status-bar` without its own settings block becomes the installed `file:` URL with the role. A result that differs only in bar spelling is discarded (`_bar_spelling_key`), so files the server re-saved in its own spelling are not rewritten and backed up on every run. Without `--status-bar` (plugin removed) saved patched bars revert to `zellij:status-bar`. The fixer passes `--status-bar` only for `contract_version_*` cache dirs (0.45+); release-numbered dirs (`0.43.1/`) belong to legacy servers the plugin was not built for and stay stock.
 - When bumping `upgrade-zellij.sh`'s version, bump `status-bar/ZELLIJ_VERSION`, refresh the patch if it no longer applies, rebuild, and reinstall with `--with-layout`. A plugin built against another release may fail to load, which would leave an error in place of the bar.
+
+### 7. Agent badges (`agent-badge/`)
+
+Claude and Codex put the session name in the pane title, so a rename or a frame colour would hide it or be confused with it. `agent-badge/agent-badge.patch` (against `status-bar/ZELLIJ_VERSION`, Zellij server only) draws a badge at the right end of the frame title instead, before Zellij's own SCROLL/PIN indicators. Zellij's frame has no slot a plugin or `zellij action` can write to, hence the patched binary.
+- Detection runs in `Pty::update_and_report_cwds` (every second, panes with output since the last scan): the foreground command of a shell pane (what `get_foreground_cmds` reports, after the resurrection hook), else the pane's own command (`terminal_cmds`, for `zellij run`/layout `command=` panes). `agent_badge()` skips `env`, interpreters (`python*`, `node`, `bun`, `deno`, shells), `VAR=x` and flags, then maps the first word's basename (`.py`/`.js`/`.mjs` stripped): `claude`/`claude-zellij`/`claude-zellij-pty` → `✻ claude`, `codex`/`codex-zellij` → `◎ codex`, `agy` → `▲ agy`, `opencode`/`opencode-zellij` → `◇ opencode`. `ssh-zellij host claude` stays unbadged. Add new agents there.
+- A change is sent as `ScreenInstruction::SetPaneAgentBadge` (server-internal; the client-server protocol is unchanged, so the build talks to stock 0.45.1/0.46.1 servers and clients). `title_line_without_middle` reserves the badge's width so a long title is shortened instead of pushing the badge out.
+- `agent-badge/build.sh` builds the whole binary with the pinned toolchain (~10 min), installs it as `~/.local/share/zellij-improve/versions/<release>-agent-badge/zellij` and relinks `current`; it requires the dispatcher from `upgrade-zellij.sh`, and `upgrade-zellij.sh` relinks `current` to the stock release. The binary still reports `zellij <release>`, so the status-bar series check in `install.sh` accepts it.
+- When bumping the release, refresh the patch (`git diff` in a patched checkout) and rerun the build.
 
 ## Installer invariants
 
