@@ -15,7 +15,7 @@ When Zellij crashes, WSL shuts down or the server is killed, Zellij can bring th
 | **Per-pane recovery** | `claude-zellij`, `codex-zellij` and `opencode-zellij` remember which session each pane is in, including after `/resume` or `/clear`, and resume exactly that session after a crash. |
 | **Fallback for plain commands** | Plain `claude`, `codex` and `opencode` panes resume the latest session in their directory. |
 | **Ctrl+Y in Claude** | Restarts Claude in place, in the same conversation, so it picks up changed settings, `CLAUDE.md` or MCP servers. |
-| **Ctrl+Y in ssh** | `ssh-zellij` drops a frozen connection and reconnects in the same pane; lost connections reconnect by themselves. |
+| **Ctrl+Y in ssh** | `ssh-zellij` drops a frozen connection and reconnects in the same pane; lost connections reconnect by themselves. Inside Zellij, a typed `ssh` runs `ssh-zellij`. |
 | **Status bar fixes** | Keeps the status bar at the bottom after a session is restored, and adds the missing **Move Tab** (`Alt i` / `Alt o`) hint. |
 | **Zellij upgrade** | `upgrade-zellij.sh` installs a checksum-verified Zellij 0.46.1, needed for full Codex scrollback. |
 
@@ -122,7 +122,7 @@ It stops instead of replacing an existing `post_command_discovery_hook` of yours
 | `post_command_discovery_hook already exists` | Another hook is configured. Merge or remove it in `config.kdl`, then run `./install.sh` again. |
 | A pane starts a new conversation after a crash | Use the wrapper, not the plain command. Several plain `claude` panes in one directory all continue the same latest session. |
 | Ctrl+Y does nothing | Start the pane with `claude-zellij` or `ssh-zellij`, and keep Zellij in normal mode. |
-| An `ssh` pane froze | Plain ssh: type `Enter ~ .` and reconnect. With `ssh-zellij`: press Ctrl+Y. |
+| An `ssh` pane froze | Press Ctrl+Y. A plain ssh started before the installer added the `ssh` function (open a new shell or `source ~/.bashrc`): type `Enter ~ .` and reconnect. |
 | The status bar jumps into the panes | Run `zellij-fix-statusbar.sh` and use `--with-layout`. Running sessions are fixed after they restart. |
 | The status bar asks for permissions | Run `zellij-fix-statusbar.sh`, then open a new session. |
 | Codex history is cut off when scrolling | Use Zellij 0.44.1 or newer (`./upgrade-zellij.sh`), then start a new Zellij session: a running server keeps its old version. Don't turn on Codex raw output mode. |

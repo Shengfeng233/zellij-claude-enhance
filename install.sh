@@ -287,6 +287,35 @@ SHELL_COLOR_ENV
     fi
 done
 
+# A plain `ssh` typed into a Zellij pane hangs for 15+ minutes (often for
+# good) when the remote powers off or the network path dies, and the hook only
+# upgrades ssh panes when a session is resurrected. Route typed ssh in Zellij
+# panes through ssh-zellij. Scripts are unaffected: shell functions are not
+# inherited, and ssh-zellij runs plain ssh when stdin/stdout is not a TTY.
+# `function ssh {` (not `ssh() {`) so an existing ssh alias can't break it.
+if [[ -f "$BIN_DIR/ssh-zellij" ]]; then
+    for shell_rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+        [[ -f "$shell_rc" ]] || continue
+        if ! grep -qF '# zellij-improve: ssh in Zellij panes reconnects' "$shell_rc"; then
+            cp "$shell_rc" "${shell_rc}.backup.zellij-ssh.$(date +%Y%m%d_%H%M%S)"
+            cat >> "$shell_rc" <<'SHELL_SSH'
+
+# zellij-improve: ssh in Zellij panes reconnects (Ctrl+Y, auto) via ssh-zellij
+if [[ -n "${ZELLIJ:-}" ]]; then
+    function ssh {
+        if [[ -t 0 && -t 1 && -x "$HOME/.local/bin/ssh-zellij" ]]; then
+            "$HOME/.local/bin/ssh-zellij" "$@"
+        else
+            command ssh "$@"
+        fi
+    }
+fi
+SHELL_SSH
+            echo "Installed ssh -> ssh-zellij for Zellij panes in $shell_rc (backup saved)."
+        fi
+    done
+fi
+
 # --- Optional layout ---
 if $WITH_LAYOUT; then
     echo "Installing statusbar-fixed.kdl -> $LAYOUT_DIR/statusbar-fixed.kdl"
@@ -383,8 +412,8 @@ echo "Use 'claude-zellij' instead of 'claude' for guaranteed session recovery."
 echo "Inside a claude-zellij pane, press Ctrl+Y to reboot Claude into the same conversation."
 echo "Use 'codex-zellij' instead of 'codex' for per-pane session recovery."
 if [[ -f "$BIN_DIR/ssh-zellij" ]]; then
-    echo "Use 'ssh-zellij <host>' instead of 'ssh <host>': Ctrl+Y reconnects a dead or hung pane,"
-    echo "and lost connections reconnect automatically."
+    echo "In Zellij panes, 'ssh <host>' now runs ssh-zellij (new shells): Ctrl+Y reconnects a dead or"
+    echo "hung pane, and lost connections reconnect automatically."
 fi
 echo "Use 'opencode-zellij' instead of 'opencode' for per-pane session recovery via opencode -s."
 echo "Use ./upgrade-zellij.sh to install the tested Zellij release (0.46.1); existing servers must be recreated."

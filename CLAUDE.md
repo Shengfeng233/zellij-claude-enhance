@@ -132,6 +132,7 @@ Hard rules enforced by the installer (preserve these if editing):
 - The `statusbar-fixed` layout is installed under its own name and never replaces the built-in `default` layout (`default_layout` is a config pointer, not a file overwrite).
 - The Move Tab status bar is installed only with `--with-layout` and a matching Zellij release series; without `--with-layout` the plugin and the installed layout are left as they are, so the layout never points at a missing plugin.
 - `codex-zellij` is only installed when `codex` is on PATH; `ssh-zellij` only when `ssh` is on PATH (hook rule 0 checks that it exists next to the hook).
+- With `ssh-zellij` installed, the installer appends a `function ssh` to `~/.bashrc`/`~/.zshrc` (once, with a backup) that runs `ssh-zellij` for `ssh` typed in an interactive shell inside Zellij (`$ZELLIJ` set, stdin and stdout TTYs) and plain ssh otherwise. Without it, a typed `ssh` to a host that powers off hangs the pane: the hook only upgrades ssh panes on resurrection. `function ssh {` rather than `ssh() {`, so an existing `alias ssh` cannot turn the definition into a syntax error.
 - `opencode-zellij` is only installed when `opencode` is on PATH.
 - `patch_setting()` uses awk to replace the first match (commented or active) and drop duplicates; don't rewrite this with `sed -i` — it needs to handle `//`-commented variants too.
 
