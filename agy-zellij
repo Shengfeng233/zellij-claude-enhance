@@ -1,0 +1,171 @@
+#!/usr/bin/env bash
+# agy-zellij
+# Run agy (Google Antigravity CLI) in a Zellij pane so that the pane resumes
+# its own conversation after Zellij restarts, and shows the conversation's
+# title as the pane name (agy sets no terminal title of its own).
+#
+#   1. Generates a marker UUID and re-execs itself with --zellij-marker <uuid>,
+#      which puts the marker in the command line Zellij serializes.
+#   2. Runs agy as a child with --log-file <marker>.log. agy logs the
+#      conversation it shows ("Full redraw ... for conversation <id>",
+#      "Sending user message to conversation <id>"), so the log of this
+#      process tells exactly which conversation the pane is in, also after
+#      a switch inside agy.
+#   3. A watcher records that id, keyed by the marker, and names the pane
+#      after the conversation's title (zellij action rename-pane).
+#   4. When Zellij resurrects the pane, runs `agy --conversation <id>`.
+
+set -euo pipefail
+
+MARKER_DIR="$HOME/.local/share/agy-zellij/markers"
+LOG_DIR="$HOME/.local/share/agy-zellij/logs"
+AGY_DIR="$HOME/.gemini/antigravity-cli"
+UUID_RE='[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}'
+
+# Subcommands and these flags are run as is, without recovery.
+readonly SUBCOMMANDS="acp agent agents agentview changelog conversations help install login logout mcp mic-serve models plugin plugins remote-control server update usage"
+
+# agy parses flags with Go's flag package: -x and --x are the same flag,
+# and a value can follow as --x=v or as the next argument.
+agy_flag_takes_value() {
+    case "${1#-}" in
+        -add-dir|-agent|-effort|-hub-port|-i|-prompt-interactive|-input-format|-json-schema|-mode|-model|-output-format|-print-timeout|-project|-settings)
+            return 0 ;;
+        add-dir|agent|effort|hub-port|i|prompt-interactive|input-format|json-schema|mode|model|output-format|print-timeout|project|settings)
+            return 0 ;;
+        *)
+            return 1 ;;
+    esac
+}
+
+new_uuid() {
+    uuidgen | tr '[:upper:]' '[:lower:]'
+}
+
+# --- Split off our own --zellij-marker ---
+MARKER=""
+ARGS=()
+while [[ $# -gt 0 ]]; do
+    if [[ "$1" == "--zellij-marker" && -n "${2:-}" ]]; then
+        MARKER="$2"
+        shift 2
+    else
+        ARGS+=("$1")
+        shift
+    fi
+done
+set -- ${ARGS[@]+"${ARGS[@]}"}
+
+# --- Scan arguments: passthrough cases, and the arguments a resumed pane
+# keeps (session options, not an initial prompt) ---
+RESUME_ARGS=()
+skip_next=false
+keep_value=false
+for arg in "$@"; do
+    if $skip_next; then
+        $keep_value && RESUME_ARGS+=("$arg")
+        skip_next=false
+        continue
+    fi
+    name="${arg%%=*}"
+    case "${name#-}" in
+        -h|h|-help|help|-c|c|-continue|continue|-r|r|-conversation|conversation|-resume|resume|-p|p|-print|print|-prompt|prompt|-hub|hub|-log-file|log-file)
+            [[ "$arg" == -* ]] && exec agy "$@" ;;
+    esac
+    case "$arg" in
+        --) break ;;
+        -i=*|--i=*|-prompt-interactive=*|--prompt-interactive=*) ;;
+        -i|--i|-prompt-interactive|--prompt-interactive) skip_next=true; keep_value=false ;;
+        -*=*) RESUME_ARGS+=("$arg") ;;
+        -*)
+            RESUME_ARGS+=("$arg")
+            if agy_flag_takes_value "$arg"; then skip_next=true; keep_value=true; fi
+            ;;
+        *)
+            for sub in $SUBCOMMANDS; do
+                [[ "$arg" == "$sub" ]] && exec agy "$@"
+            done
+            break  # a prompt
+            ;;
+    esac
+done
+
+# --- First invocation: embed a marker in our command line ---
+if [[ -z "$MARKER" ]]; then
+    MARKER="$(new_uuid)"
+    exec "$0" --zellij-marker "$MARKER" "$@"
+fi
+
+mkdir -p "$MARKER_DIR" "$LOG_DIR"
+MARKER_FILE="$MARKER_DIR/$MARKER"
+LOG_FILE="$LOG_DIR/$MARKER.log"
+find "$MARKER_DIR" "$LOG_DIR" -type f -mtime +45 -delete 2>/dev/null || true
+: > "$LOG_FILE"
+
+# --- Resurrected pane: resume its conversation ---
+# A pane that never got a conversation (agy was closed before the first
+# prompt), or whose conversation was deleted, starts fresh.
+CONVERSATION="$(grep -oE "^$UUID_RE$" "$MARKER_FILE" 2>/dev/null || true)"
+if [[ -n "$CONVERSATION" && -f "$AGY_DIR/conversations/$CONVERSATION.db" ]]; then
+    set -- --conversation "$CONVERSATION" ${RESUME_ARGS[@]+"${RESUME_ARGS[@]}"}
+else
+    rm -f "$MARKER_FILE"
+fi
+
+# The conversation agy shows, from its own log: the last id on a line that
+# names the displayed conversation (sub-agent conversations log other ids).
+current_conversation() {
+    tail -c 262144 "$LOG_FILE" 2>/dev/null \
+        | grep -oE "(Full redraw completed \(RerenderAll\) for|Sending user message to) conversation $UUID_RE" \
+        | tail -n 1 | grep -oE "$UUID_RE$" || true
+}
+
+# The title agy gave a conversation (empty until agy has summarized it).
+conversation_title() {
+    agy conversations list --limit 0 2>/dev/null \
+        | awk -v id="$1" '$1 == id { out = ""; for (i = 7; i <= NF; i++) out = out (i > 7 ? " " : "") $i; print out; exit }'
+}
+
+pane_action() {
+    [[ -n "${ZELLIJ:-}" && -n "${ZELLIJ_PANE_ID:-}" ]] || return 0
+    zellij action "$@" --pane-id "terminal_$ZELLIJ_PANE_ID" >/dev/null 2>&1 || true
+}
+
+WRAPPER_PID=$$
+(
+    trap '' INT TERM HUP  # signals meant for agy
+    recorded="$CONVERSATION"
+    named=""
+    tick=0
+    while kill -0 "$WRAPPER_PID" 2>/dev/null; do
+        id="$(current_conversation)"
+        if [[ -n "$id" && "$id" != "$recorded" ]]; then
+            echo "$id" > "$MARKER_FILE"
+            recorded="$id"
+            named=""
+            tick=0
+        fi
+        # agy names a new conversation some time after its first message and
+        # may rename it later: look the title up every 10 s until there is
+        # one, then every minute.
+        if [[ -n "$recorded" ]] && { [[ -z "$named" && $((tick % 10)) == 0 ]] || [[ $((tick % 60)) == 0 ]]; }; then
+            title="$(conversation_title "$recorded")"
+            if [[ -n "$title" && "$title" != "$named" ]]; then
+                pane_action rename-pane "$title"
+                named="$title"
+            fi
+        fi
+        tick=$((tick + 1))
+        sleep 1
+    done
+) &
+WATCHER_PID=$!
+disown
+
+# Not exec: the wrapper must stay the pane command Zellij serializes.
+status=0
+agy --log-file "$LOG_FILE" "$@" || status=$?
+kill -KILL "$WATCHER_PID" 2>/dev/null || true  # it ignores TERM
+# Back to the shell's own title.
+pane_action undo-rename-pane
+exit "$status"

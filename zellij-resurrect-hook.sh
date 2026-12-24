@@ -175,15 +175,15 @@ case "$cmd" in
         ;;
 esac
 
-# --- claude-zellij / codex-zellij (wrappers with embedded marker) ---
-# Both wrappers handle resume internally via --zellij-marker.
+# --- claude-zellij / codex-zellij / opencode-zellij / agy-zellij (wrappers with embedded marker) ---
+# The wrappers handle resume internally via --zellij-marker.
 # Pass through unchanged so the wrapper can look up the stored session ID.
 case "$cmd" in
-    claude-zellij\ *|claude-zellij|codex-zellij\ *|codex-zellij|opencode-zellij\ *|opencode-zellij)
+    claude-zellij\ *|claude-zellij|codex-zellij\ *|codex-zellij|opencode-zellij\ *|opencode-zellij|agy-zellij\ *|agy-zellij)
         echo "$cmd"
         exit 0
         ;;
-    */claude-zellij\ *|*/claude-zellij|*/codex-zellij\ *|*/codex-zellij|*/opencode-zellij\ *|*/opencode-zellij)
+    */claude-zellij\ *|*/claude-zellij|*/codex-zellij\ *|*/codex-zellij|*/opencode-zellij\ *|*/opencode-zellij|*/agy-zellij\ *|*/agy-zellij)
         # Full-path variant (e.g. /home/user/.local/bin/claude-zellij)
         echo "$cmd"
         exit 0

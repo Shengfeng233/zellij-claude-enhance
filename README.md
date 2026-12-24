@@ -12,12 +12,12 @@ When Zellij crashes, WSL shuts down or the server is killed, Zellij can bring th
 
 | | What it does |
 |---|---|
-| **Per-pane recovery** | `claude-zellij`, `codex-zellij` and `opencode-zellij` remember which session each pane is in, including after `/resume` or `/clear`, and resume exactly that session after a crash. |
+| **Per-pane recovery** | `claude-zellij`, `codex-zellij`, `agy-zellij` and `opencode-zellij` remember which session each pane is in, including after `/resume` or `/clear`, and resume exactly that session after a crash. Inside Zellij, a typed `codex` or `agy` runs its wrapper. |
 | **Fallback for plain commands** | Plain `claude`, `codex` and `opencode` panes resume the latest session in their directory. |
 | **Ctrl+Y in Claude** | Restarts Claude in place, in the same conversation, so it picks up changed settings, `CLAUDE.md` or MCP servers. |
 | **Ctrl+Y in ssh** | `ssh-zellij` drops a frozen connection and reconnects in the same pane; lost connections reconnect by themselves. Inside Zellij, a typed `ssh` runs `ssh-zellij`. |
 | **Status bar fixes** | Keeps the status bar at the bottom after a session is restored, and adds the missing **Move Tab** (`Alt i` / `Alt o`) hint. |
-| **Agent badges** | Optional Zellij build that marks each pane's agent (`✻ claude`, `◎ codex`, `▲ agy`, `◇ opencode`) at the right end of the frame, next to the session name. |
+| **Agent badges** | Optional Zellij build that marks each pane's agent (`✻ claude`, `◎ codex`, `▲ agy`, `◇ opencode`) at the right end of the frame, next to the session name, and keeps the conversation name on panes waiting to restart. |
 | **Zellij upgrade** | `upgrade-zellij.sh` installs a checksum-verified Zellij 0.46.1, needed for full Codex scrollback. |
 
 ## Install
@@ -53,9 +53,12 @@ Run the wrappers instead of the plain commands. They take the same arguments.
 ```bash
 claude-zellij                 # also: claude-zellij --model sonnet, --dangerously-skip-permissions, ...
 codex-zellij                  # also: codex-zellij --full-auto
+agy-zellij                    # also: agy-zellij --model <model>
 opencode-zellij               # also: opencode-zellij -m <model>, <project dir>
 ssh-zellij user@host          # anything ssh accepts
 ```
+
+Inside Zellij, typing `codex` or `agy` in a shell runs `codex-zellij` or `agy-zellij` (the installer adds shell functions for this, like the one for `ssh`). `agy-zellij` also names the pane after the agy conversation, since agy sets no title itself.
 
 Type them in a shell pane. Zellij only rewrites commands that run inside a shell, so a pane started directly with a command (`zellij run -- claude-zellij`, or `command=` in a layout) is restored as its raw command and may not resume its session.
 
@@ -106,7 +109,13 @@ With `--with-layout`, new sessions use the `statusbar-fixed` layout, which keeps
 ┌ ~/claude_code/zellij_improve ● ──────────────────── ▲ agy ┐
 ```
 
-The badge follows the pane's foreground command, so it appears for an agent started from a shell too and disappears about a second after the agent exits. It needs git, curl and a C compiler; Rust is downloaded into a temporary directory. Running sessions keep their server until they are recreated. `./upgrade-zellij.sh` switches back to the stock release.
+The badge follows the pane's foreground command, so it appears for an agent started from a shell too and disappears about a second after the agent exits. The build also saves an agent pane's title (the conversation name) with the session, so after a crash each pane waiting to restart shows which conversation it will resume:
+
+```
+┌ LBM | JAX-melt ───────────────────── ◎ codex ┐┌ PR-Review ───────────────────── ✻ claude ┐
+│  Waiting to run: codex-zellij --zellij-ma…   ││  Waiting to run: claude-zellij --zellij…   │
+```
+ It needs git, curl and a C compiler; Rust is downloaded into a temporary directory. Running sessions keep their server until they are recreated. `./upgrade-zellij.sh` switches back to the stock release.
 
 ## How it works
 
@@ -158,9 +167,9 @@ CI runs all of these on Ubuntu and macOS. To rebuild the status bar for a new Ze
 ## Uninstall
 
 ```bash
-rm -f ~/.local/bin/{claude-zellij,claude-zellij-pty.py,codex-zellij,opencode-zellij,ssh-zellij}
+rm -f ~/.local/bin/{claude-zellij,claude-zellij-pty.py,codex-zellij,agy-zellij,opencode-zellij,ssh-zellij}
 rm -f ~/.local/bin/{zellij-resurrect-hook.sh,zellij-fix-statusbar.sh,zellij-layout-repair.py,zellij-color-env.sh}
-rm -rf ~/.local/share/{claude-zellij,codex-zellij,opencode-zellij}
+rm -rf ~/.local/share/{claude-zellij,codex-zellij,agy-zellij,opencode-zellij}
 rm -f ~/.config/zellij/layouts/statusbar-fixed.kdl ~/.local/share/zellij-improve/plugins/status-bar.wasm
 ```
 

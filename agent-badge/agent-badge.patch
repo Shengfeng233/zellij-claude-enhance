@@ -1,5 +1,5 @@
 diff --git a/zellij-server/src/panes/terminal_pane.rs b/zellij-server/src/panes/terminal_pane.rs
-index 7176a04..42b5230 100644
+index 7176a04..fe8750e 100644
 --- a/zellij-server/src/panes/terminal_pane.rs
 +++ b/zellij-server/src/panes/terminal_pane.rs
 @@ -155,6 +155,7 @@ pub struct TerminalPane {
@@ -14,11 +14,11 @@ index 7176a04..42b5230 100644
          .is_pinned(is_pinned);
          if !frame_params_blank_title {
              frame.set_attention_marker(self.frame_attention_marker());
-+            frame.set_agent_badge(self.agent_badge.clone());
++            frame.set_agent_badge(self.effective_agent_badge());
          }
          if let Some((exit_status, is_first_run, _run_command)) = &self.is_held {
              if *is_first_run {
-@@ -1261,6 +1263,12 @@ impl Pane for TerminalPane {
+@@ -1261,6 +1263,37 @@ impl Pane for TerminalPane {
      fn add_red_pane_frame_color_override(&mut self, error_text: Option<String>) {
          self.pane_frame_color_override = Some((self.style.colors.exit_code_error.base, error_text));
      }
@@ -28,10 +28,53 @@ index 7176a04..42b5230 100644
 +            self.set_should_render(true);
 +        }
 +    }
++    fn agent_title(&self) -> Option<String> {
++        self.effective_agent_badge()?;
++        let title = match self.grid.title.as_deref() {
++            Some(title) => title,
++            None => {
++                // A restored pane that has not run yet: its title is the
++                // saved name, unless there was none and it shows the command.
++                if let Some((_, _, run_command)) = &self.is_held {
++                    if self.pane_title == run_command.to_string() {
++                        return None;
++                    }
++                }
++                &self.pane_title
++            },
++        };
++        // Drop the status glyph in front (Claude's ✳, Codex's spinner).
++        let title = title
++            .trim_start_matches(|c: char| !c.is_alphanumeric())
++            .trim();
++        if title.is_empty() || title == "Claude Code" {
++            None
++        } else {
++            Some(title.to_owned())
++        }
++    }
      fn add_highlight_pane_frame_color_override(
          &mut self,
          text: Option<String>,
-@@ -1690,6 +1698,7 @@ impl TerminalPane {
+@@ -1576,6 +1609,17 @@ impl Pane for TerminalPane {
+ }
+ 
+ impl TerminalPane {
++    /// The agent badge: from the running command, or for a pane waiting to
++    /// run (a restored session), from the command it will run.
++    fn effective_agent_badge(&self) -> Option<String> {
++        self.agent_badge.clone().or_else(|| {
++            self.is_held.as_ref().and_then(|(_, _, run_command)| {
++                let mut cmd = vec![run_command.command.to_string_lossy().into_owned()];
++                cmd.extend(run_command.args.iter().cloned());
++                crate::pty::agent_badge(&cmd).map(str::to_owned)
++            })
++        })
++    }
+     fn title_with_bell_indicator(&self, title: String) -> String {
+         if self.has_bell_notification && !self.attention_markers_enabled {
+             format!("{} [!]", title)
+@@ -1690,6 +1734,7 @@ impl TerminalPane {
              is_held: None,
              banner: None,
              pane_frame_color_override: None,
@@ -40,7 +83,7 @@ index 7176a04..42b5230 100644
              attention_marker: None,
              attention_markers_enabled: true,
 diff --git a/zellij-server/src/pty.rs b/zellij-server/src/pty.rs
-index b01803e..b18ecb8 100644
+index b01803e..d109c83 100644
 --- a/zellij-server/src/pty.rs
 +++ b/zellij-server/src/pty.rs
 @@ -252,6 +252,7 @@ pub(crate) struct Pty {
@@ -103,7 +146,7 @@ index b01803e..b18ecb8 100644
 +/// The badge for a coding agent running as `cmd`, if it is one.
 +/// Interpreters and `env` are skipped, so `python3 .../claude-zellij-pty.py`
 +/// and `node .../codex.js` are recognized like the bare commands.
-+fn agent_badge(cmd: &[String]) -> Option<&'static str> {
++pub(crate) fn agent_badge(cmd: &[String]) -> Option<&'static str> {
 +    // The serialized form may arrive as one string; split it into words.
 +    let words: Vec<&str> = cmd.iter().flat_map(|c| c.split_whitespace()).collect();
 +    let mut iter = words.iter();
@@ -128,7 +171,7 @@ index b01803e..b18ecb8 100644
 +        return match stem {
 +            "claude" | "claude-zellij" | "claude-zellij-pty" => Some("✻ claude"),
 +            "codex" | "codex-zellij" => Some("◎ codex"),
-+            "agy" => Some("▲ agy"),
++            "agy" | "agy-zellij" => Some("▲ agy"),
 +            "opencode" | "opencode-zellij" => Some("◇ opencode"),
 +            _ => None,
 +        };
@@ -136,7 +179,7 @@ index b01803e..b18ecb8 100644
 +    None
 +}
 diff --git a/zellij-server/src/screen.rs b/zellij-server/src/screen.rs
-index 3b33277..128d361 100644
+index 3b33277..720cdfb 100644
 --- a/zellij-server/src/screen.rs
 +++ b/zellij-server/src/screen.rs
 @@ -1234,6 +1234,7 @@ pub enum ScreenInstruction {
@@ -155,6 +198,24 @@ index 3b33277..128d361 100644
              ScreenInstruction::MutePane(..) => ScreenContext::MutePane,
              ScreenInstruction::IgnorePaneOutput(..) => ScreenContext::IgnorePaneOutput,
              ScreenInstruction::WatchPane(..) => ScreenContext::WatchPane,
+@@ -10243,7 +10245,7 @@ impl Screen {
+                         geom,
+                         p.borderless(),
+                         p.invoked_with().clone(),
+-                        p.custom_title(),
++                        p.custom_title().or_else(|| p.agent_title()),
+                         !focused_clients.is_empty(),
+                         if self.serialize_pane_viewport {
+                             p.serialize(self.scrollback_lines_to_serialize)
+@@ -10290,7 +10292,7 @@ impl Screen {
+                         p.position_and_size(),
+                         p.borderless(),
+                         p.invoked_with().clone(),
+-                        p.custom_title(),
++                        p.custom_title().or_else(|| p.agent_title()),
+                         !focused_clients.is_empty(),
+                         if self.serialize_pane_viewport {
+                             p.serialize(self.scrollback_lines_to_serialize)
 @@ -16634,6 +16636,14 @@ pub(crate) fn screen_thread_main(
              ScreenInstruction::AttentionForegroundChanged(pane_id, command) => {
                  screen.attention_foreground_changed(pane_id.into(), command);
@@ -171,14 +232,19 @@ index 3b33277..128d361 100644
                  if !screen.toggle_pane_mute(pane_id, client_id) {
                      completion_tx.as_mut().map(|c| {
 diff --git a/zellij-server/src/tab/mod.rs b/zellij-server/src/tab/mod.rs
-index a2f3c39..57411c1 100644
+index a2f3c39..5138123 100644
 --- a/zellij-server/src/tab/mod.rs
 +++ b/zellij-server/src/tab/mod.rs
-@@ -1025,6 +1025,7 @@ pub trait Pane {
+@@ -1025,6 +1025,12 @@ pub trait Pane {
          None
      }
      fn add_red_pane_frame_color_override(&mut self, _error_text: Option<String>);
 +    fn set_agent_badge(&mut self, _badge: Option<String>) {}
++    /// The conversation name of a coding-agent pane, saved as the pane's
++    /// name in the session layout so a restored pane shows it while waiting.
++    fn agent_title(&self) -> Option<String> {
++        None
++    }
      fn add_highlight_pane_frame_color_override(
          &mut self,
          _text: Option<String>,

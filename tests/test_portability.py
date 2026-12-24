@@ -186,6 +186,86 @@ class CodexWrapperTests(ScratchHome):
         self.assertEqual(self.argv(), ["resume", "--last"])
 
 
+AGY_SID = "7e866a59-7df7-4f38-ad7c-cc9138f1756a"
+
+
+class AgyWrapperTests(ScratchHome):
+    """agy-zellij: exact resume via --conversation, conversation id from
+    agy's own --log-file, pane named after the conversation title."""
+
+    def setUp(self):
+        super().setUp()
+        # `agy conversations list` prints the table agy 1.6 prints; a run
+        # records its argv and, when AGY_LOG_LINE is set, logs it to the
+        # --log-file the wrapper passed, then stays up for the watcher.
+        write_stub(self.stubs / "agy", f"""
+if [[ "$1" == conversations ]]; then
+    echo "ID                                    SIZE      MODIFIED          STATUS  TITLE"
+    echo "{AGY_SID}  1.9 MB    2026-12-22 23:54  idle    Free-Surface LBM HPC Evaluation"
+    exit 0
+fi
+printf "%s\\n" "$@" > "{self.log}"
+if [[ "$1" == --log-file && -n "${{AGY_LOG_LINE:-}}" ]]; then
+    echo "$AGY_LOG_LINE" >> "$2"
+    sleep 3
+fi
+""")
+        self.zellij_log = self.root / "zellij.log"
+        write_stub(self.stubs / "zellij", f'echo "$*" >> "{self.zellij_log}"\n')
+        self.markers = self.home / ".local/share/agy-zellij/markers"
+
+    def argv(self):
+        return self.log.read_text().splitlines()
+
+    def store_conversation(self, sid, exists=True):
+        self.markers.mkdir(parents=True)
+        (self.markers / "m").write_text(sid + "\n")
+        if exists:
+            conversations = self.home / ".gemini/antigravity-cli/conversations"
+            conversations.mkdir(parents=True)
+            (conversations / f"{sid}.db").write_text("")
+
+    def log_file(self, marker="m"):
+        return str(self.home / f".local/share/agy-zellij/logs/{marker}.log")
+
+    def test_fresh_keeps_arguments(self):
+        self.run_script(REPO / "agy-zellij", "--model", "x")
+        self.assertEqual(self.argv(), ["--log-file", self.log_file(LOWER_UUID), "--model", "x"])
+
+    def test_resume_keeps_options_but_not_the_initial_prompt(self):
+        self.store_conversation(AGY_SID)
+        self.run_script(REPO / "agy-zellij", "--zellij-marker", "m", "--model", "x", "-i", "do it")
+        self.assertEqual(self.argv(), ["--log-file", self.log_file(), "--conversation", AGY_SID, "--model", "x"])
+
+    def test_deleted_conversation_starts_fresh(self):
+        self.store_conversation(AGY_SID, exists=False)
+        self.run_script(REPO / "agy-zellij", "--zellij-marker", "m")
+        self.assertEqual(self.argv(), ["--log-file", self.log_file()])
+        self.assertFalse((self.markers / "m").exists())
+
+    def test_print_and_subcommands_pass_through(self):
+        self.run_script(REPO / "agy-zellij", "-p", "hi")
+        self.assertEqual(self.argv(), ["-p", "hi"])
+        self.run_script(REPO / "agy-zellij", "--continue")
+        self.assertEqual(self.argv(), ["--continue"])
+        self.run_script(REPO / "agy-zellij", "mcp", "list")
+        self.assertEqual(self.argv(), ["mcp", "list"])
+
+    def test_records_conversation_and_names_the_pane(self):
+        env = dict(self.env, ZELLIJ="0", ZELLIJ_PANE_ID="7",
+                   AGY_LOG_LINE=f"I1224 manager.go:1599] Full redraw completed (RerenderAll) for conversation {AGY_SID} (epoch 1)")
+        self.run_script(REPO / "agy-zellij", "--zellij-marker", "m", env=env)
+        self.assertEqual((self.markers / "m").read_text().strip(), AGY_SID)
+        actions = self.zellij_log.read_text().splitlines()
+        self.assertEqual(actions[0], "action rename-pane Free-Surface LBM HPC Evaluation --pane-id terminal_7")
+        self.assertEqual(actions[-1], "action undo-rename-pane --pane-id terminal_7")
+
+    def test_sub_agent_conversations_are_ignored(self):
+        env = dict(self.env, AGY_LOG_LINE=f"I1224 server.go:1579] Created conversation {AGY_SID} (backend=X)")
+        self.run_script(REPO / "agy-zellij", "--zellij-marker", "m", env=env)
+        self.assertFalse((self.markers / "m").exists())
+
+
 class OpencodeWrapperTests(ScratchHome):
     def test_fresh_without_arguments_marks_lower_case(self):
         write_stub(self.stubs / "opencode", (

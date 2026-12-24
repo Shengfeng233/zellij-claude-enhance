@@ -164,6 +164,14 @@ else
     echo "Skipping ssh-zellij (ssh not found on PATH)"
 fi
 
+if command -v agy &>/dev/null; then
+    echo "Installing agy-zellij -> $BIN_DIR/agy-zellij"
+    cp "$SCRIPT_DIR/agy-zellij" "$BIN_DIR/agy-zellij"
+    chmod +x "$BIN_DIR/agy-zellij"
+else
+    echo "Skipping agy-zellij (agy not found on PATH)"
+fi
+
 if command -v opencode &>/dev/null; then
     echo "Installing opencode-zellij -> $BIN_DIR/opencode-zellij"
     cp "$SCRIPT_DIR/opencode-zellij" "$BIN_DIR/opencode-zellij"
@@ -316,6 +324,40 @@ SHELL_SSH
     done
 fi
 
+# A plain `codex` or `agy` typed into a Zellij pane can only be brought back
+# as "the latest conversation in this directory" (codex resume --last), or
+# not at all. Route them through their wrappers, which record the exact
+# conversation per pane. Same rules as the ssh function above.
+if [[ -f "$BIN_DIR/codex-zellij" || -f "$BIN_DIR/agy-zellij" ]]; then
+    for shell_rc in "$HOME/.bashrc" "$HOME/.zshrc"; do
+        [[ -f "$shell_rc" ]] || continue
+        if ! grep -qF '# zellij-improve: codex and agy in Zellij panes resume their own conversation' "$shell_rc"; then
+            cp "$shell_rc" "${shell_rc}.backup.zellij-agents.$(date +%Y%m%d_%H%M%S)"
+            cat >> "$shell_rc" <<'SHELL_AGENTS'
+
+# zellij-improve: codex and agy in Zellij panes resume their own conversation
+if [[ -n "${ZELLIJ:-}" ]]; then
+    function codex {
+        if [[ -t 0 && -t 1 && -x "$HOME/.local/bin/codex-zellij" ]]; then
+            "$HOME/.local/bin/codex-zellij" "$@"
+        else
+            command codex "$@"
+        fi
+    }
+    function agy {
+        if [[ -t 0 && -t 1 && -x "$HOME/.local/bin/agy-zellij" ]]; then
+            "$HOME/.local/bin/agy-zellij" "$@"
+        else
+            command agy "$@"
+        fi
+    }
+fi
+SHELL_AGENTS
+            echo "Installed codex/agy -> codex-zellij/agy-zellij for Zellij panes in $shell_rc (backup saved)."
+        fi
+    done
+fi
+
 # --- Optional layout ---
 if $WITH_LAYOUT; then
     echo "Installing statusbar-fixed.kdl -> $LAYOUT_DIR/statusbar-fixed.kdl"
@@ -345,6 +387,9 @@ if ! python3 -m py_compile "$BIN_DIR/claude-zellij-pty.py"; then
     syntax_ok=false
 fi
 if [[ -f "$BIN_DIR/codex-zellij" ]] && ! bash -n "$BIN_DIR/codex-zellij"; then
+    syntax_ok=false
+fi
+if [[ -f "$BIN_DIR/agy-zellij" ]] && ! bash -n "$BIN_DIR/agy-zellij"; then
     syntax_ok=false
 fi
 if [[ -f "$BIN_DIR/opencode-zellij" ]] && ! bash -n "$BIN_DIR/opencode-zellij"; then
@@ -411,6 +456,10 @@ echo "=== Installation complete ==="
 echo "Use 'claude-zellij' instead of 'claude' for guaranteed session recovery."
 echo "Inside a claude-zellij pane, press Ctrl+Y to reboot Claude into the same conversation."
 echo "Use 'codex-zellij' instead of 'codex' for per-pane session recovery."
+if [[ -f "$BIN_DIR/codex-zellij" || -f "$BIN_DIR/agy-zellij" ]]; then
+    echo "In Zellij panes, 'codex' and 'agy' now run codex-zellij and agy-zellij (new shells): each pane"
+    echo "comes back in its own conversation after a restart."
+fi
 if [[ -f "$BIN_DIR/ssh-zellij" ]]; then
     echo "In Zellij panes, 'ssh <host>' now runs ssh-zellij (new shells): Ctrl+Y reconnects a dead or"
     echo "hung pane, and lost connections reconnect automatically."
