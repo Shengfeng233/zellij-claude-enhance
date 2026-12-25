@@ -86,11 +86,20 @@ _parent_pid() {
     fi
 }
 
+# The helpers below run every second in every pane. Where /proc exists they use
+# shell builtins only: a fork per process per tick adds up to whole cores.
 _is_descendant() {
-    local p="$1" ancestor="$2" depth=0
+    local p="$1" ancestor="$2" depth=0 stat
+    local -a field
     while [[ "$p" =~ ^[0-9]+$ && "$p" -gt 1 && "$depth" -lt 15 ]]; do
         [[ "$p" == "$ancestor" ]] && return 0
-        p="$(_parent_pid "$p")"
+        if [[ -r "/proc/$p/stat" ]]; then
+            { IFS= read -r stat < "/proc/$p/stat"; } 2>/dev/null || return 1
+            field=(${stat##*) })
+            p="${field[1]}"
+        else
+            p="$(_parent_pid "$p")"
+        fi
         depth=$((depth + 1))
     done
     return 1
@@ -101,8 +110,10 @@ _is_descendant() {
 # its registry file frozen at the old session: the watcher must not trust it.
 _is_live() {
     local state=""
+    # most registry files belong to dead processes: drop those without a fork
+    kill -0 "$1" 2>/dev/null || return 1
     if [[ -r "/proc/$1/stat" ]]; then
-        state="$(cat "/proc/$1/stat" 2>/dev/null)"
+        { IFS= read -r state < "/proc/$1/stat"; } 2>/dev/null
         state="${state##*) }"
         state="${state%% *}"
     else
@@ -115,23 +126,23 @@ _is_live() {
 # a new process: it is no longer a child or descendant of the proxy, but it
 # still holds the same internal PTY. claude-zellij-pty.py records the slave
 # PTY path next to the marker; match it against the open descriptors of the
-# live registry processes. /proc is Linux/WSL only; elsewhere this returns 1
-# and the watcher falls back to the parent chain.
+# registry processes. /proc is Linux/WSL only; elsewhere this returns 1 and the
+# watcher falls back to the parent chain. The result goes to FOUND_PID, not
+# stdout: a command substitution would cost another process.
 _find_pid_by_tty() {
     local tty_file="$1" registry="$2"
-    local tty proc p fd target
+    local tty proc p fd
+    FOUND_PID=""
     [[ -r "$tty_file" && -d /proc/self/fd ]] || return 1
-    tty="$(cat "$tty_file" 2>/dev/null || true)"
+    IFS= read -r tty < "$tty_file"
     [[ "$tty" == /dev/* ]] || return 1
     for proc in "$registry"/*.json; do
-        [[ -e "$proc" ]] || continue
         p="${proc##*/}"
         p="${p%.json}"
-        [[ "$p" =~ ^[0-9]+$ ]] || continue
-        _is_live "$p" || continue
+        # a zombie has no descriptors left, so it never matches
+        [[ "$p" =~ ^[0-9]+$ && -d "/proc/$p" ]] || continue
         for fd in 0 1 2; do
-            target="$(readlink "/proc/$p/fd/$fd" 2>/dev/null || true)"
-            [[ "$target" == "$tty" ]] && { echo "$p"; return 0; }
+            [[ "/proc/$p/fd/$fd" -ef "$tty" ]] && { FOUND_PID="$p"; return 0; }
         done
     done
     return 1
@@ -144,23 +155,22 @@ _watch_session_registry() {
     local registry="$HOME/.claude/sessions"
     trap '' INT TERM HUP  # Don't die from signals meant for claude
     set +e
-    local child sid f cand found="" self tty_pid=""
+    local child sid f cand found="" self json misses=0 delay=1
+    local sid_re='"sessionId"[[:space:]]*:[[:space:]]*"([^"]*)"'
     # This subshell is also a child of the proxy. BASHPID needs bash 4; macOS
     # ships bash 3.2, where the parent pid of an exec'd sh gives the same.
     self="${BASHPID:-$(exec sh -c 'echo "$PPID"')}"
     while kill -0 "$wrapper_pid" 2>/dev/null; do
-        sleep 1
+        sleep "$delay"
         # Keep the claude process found on an earlier tick while it lives:
         # the scan below walks every file in the registry (hundreds, most of
-        # dead processes) and the parent chain of each live one, and doing
-        # that every second in every pane kept a core busy.
+        # dead processes) and the parent chain of each live one.
         if [[ -n "$found" ]] && _is_live "$found" && [[ -f "$registry/${found}.json" ]]; then
             f="$registry/${found}.json"
         else
             f=""
-            tty_pid="$(_find_pid_by_tty "${marker_file}.tty" "$registry" || true)"
-            if [[ -n "$tty_pid" && -f "$registry/${tty_pid}.json" ]]; then
-                f="$registry/${tty_pid}.json"
+            if _find_pid_by_tty "${marker_file}.tty" "$registry" && [[ -f "$registry/${FOUND_PID}.json" ]]; then
+                f="$registry/${FOUND_PID}.json"
             fi
             # claude runs as the direct child of the proxy; resolved again once
             # the kept one is gone, because a Ctrl+Y reboot replaces the child.
@@ -182,12 +192,21 @@ _watch_session_registry() {
                     _is_live "$child" || continue
                     _is_descendant "$child" "$wrapper_pid" && { f="$cand"; break; }
                 done
-                [[ -z "$f" ]] && continue
+            fi
+            if [[ -z "$f" ]]; then
+                # nothing found for a while: stop looking every second
+                (( ++misses >= 10 )) && delay=5
+                continue
             fi
             found="${f##*/}"
             found="${found%.json}"
         fi
-        sid="$(sed -n 's/.*"sessionId"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$f" 2>/dev/null | head -1)"
+        misses=0
+        delay=1
+        json=""
+        { IFS= read -r -d '' json < "$f"; } 2>/dev/null
+        [[ "$json" =~ $sid_re ]] || continue
+        sid="${BASH_REMATCH[1]}"
         [[ -z "$sid" || "$sid" == "$current" ]] && continue
         echo "$sid" > "$marker_file"
         current="$sid"
