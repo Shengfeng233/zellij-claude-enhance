@@ -17,7 +17,7 @@ When Zellij crashes, WSL shuts down or the server is killed, Zellij can bring th
 | **Ctrl+Y in Claude** | Restarts Claude in place, in the same conversation, so it picks up changed settings, `CLAUDE.md` or MCP servers. |
 | **Ctrl+Y in ssh** | `ssh-zellij` drops a frozen connection and reconnects in the same pane; lost connections reconnect by themselves. Inside Zellij, a typed `ssh` runs `ssh-zellij`. |
 | **Status bar fixes** | Keeps the status bar at the bottom after a session is restored, and adds the missing **Move Tab** (`Alt i` / `Alt o`) hint. |
-| **Agent badges** | Optional Zellij build that marks each pane's agent (`✻ claude`, `◎ codex`, `▲ agy`, `◇ opencode`) at the right end of the frame, next to the session name, and keeps the conversation name on panes waiting to restart. |
+| **Agent badges** | Optional Zellij build that marks each pane's agent (`✻ claude`, `◎ codex`, `▲ agy`, `◇ opencode`) at the right end of the frame, next to the session name, and keeps the conversation name on panes waiting to restart. Saved sessions get the names even without the build: before a session is restored, Claude and Codex panes are named after their conversation. |
 | **Zellij upgrade** | `upgrade-zellij.sh` installs a checksum-verified Zellij 0.46.1, needed for full Codex scrollback. |
 
 ## Install

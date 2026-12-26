@@ -1,7 +1,9 @@
 import importlib.util
+import os
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 spec = importlib.util.spec_from_file_location(
     'layout_repair', Path(__file__).resolve().parents[1] / 'zellij-layout-repair.py'
@@ -189,3 +191,118 @@ class StatusBarGrantTests(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+class AgentPaneNameTests(unittest.TestCase):
+    """Saved Claude/Codex panes without a name get their conversation title."""
+
+    CLAUDE_MARKER = '11111111-1111-4111-8111-111111111111'
+    CLAUDE_SID = '22222222-2222-4222-8222-222222222222'
+    CODEX_MARKER = '33333333-3333-4333-8333-333333333333'
+    CODEX_SID = '01a29e76-76f8-74d0-9fbf-3084143315f2'
+    OTHER_SID = '01a2a240-9594-7333-9a9b-4a7ccd913496'
+
+    def setUp(self):
+        self.tmp = tempfile.TemporaryDirectory()
+        self.home = Path(self.tmp.name)
+        h = self.home
+        (h / '.local/share/claude-zellij/markers').mkdir(parents=True)
+        (h / '.local/share/claude-zellij/markers' / self.CLAUDE_MARKER).write_text(self.CLAUDE_SID + '\n')
+        (h / '.local/share/codex-zellij/markers').mkdir(parents=True)
+        (h / '.local/share/codex-zellij/markers' / self.CODEX_MARKER).write_text(self.CODEX_SID + '\n')
+        project = h / '.claude/projects/-home-user-proj'
+        project.mkdir(parents=True)
+        (project / f'{self.CLAUDE_SID}.jsonl').write_text(
+            '{"type":"ai-title","aiTitle":"Generated","sessionId":"x"}\n'
+            '{"type":"custom-title","customTitle":"Old name","sessionId":"x"}\n'
+            '{"type":"user","message":"hi"}\n'
+            '{"type":"custom-title","customTitle":"Paper \\"v2\\"","sessionId":"x"}\n'
+        )
+        codex = h / '.codex'
+        (codex / 'sessions/2026/12/22').mkdir(parents=True)
+        (codex / 'session_index.jsonl').write_text(
+            f'{{"id":"{self.CODEX_SID}","thread_name":"First"}}\n'
+            f'{{"id":"{self.OTHER_SID}","thread_name":"Other dir"}}\n'
+            f'{{"id":"{self.CODEX_SID}","thread_name":"LBM"}}\n'
+        )
+        for sid, cwd, mtime in ((self.CODEX_SID, '/data/proj', 100), (self.OTHER_SID, '/elsewhere', 200)):
+            rollout = codex / f'sessions/2026/12/22/rollout-2026-12-22T00-00-00-{sid}.jsonl'
+            rollout.write_text(f'{{"type":"session_meta","payload":{{"id":"{sid}","cwd":"{cwd}"}}}}\n')
+            os.utime(rollout, (mtime, mtime))
+        self.env = mock.patch.dict(os.environ, {'CODEX_HOME': ''})
+        self.env.start()
+
+    def tearDown(self):
+        self.env.stop()
+        self.tmp.cleanup()
+
+    def name(self, text):
+        return module.name_agent_panes(text, home=self.home)
+
+    def test_wrapper_panes_get_their_titles(self):
+        text = (
+            'layout {\n'
+            '    tab name="T" {\n'
+            '        pane command="/home/u/.local/bin/claude-zellij" cwd="/p" size="50%" {\n'
+            f'            args "--zellij-marker" "{self.CLAUDE_MARKER}"\n'
+            '        }\n'
+            '        pane command="codex-zellij" cwd="/p" {\n'
+            f'            args "--zellij-marker" "{self.CODEX_MARKER}"\n'
+            '            start_suspended true\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+        )
+        named = self.name(text)
+        self.assertIn('pane command="/home/u/.local/bin/claude-zellij" name="Paper \\"v2\\"" cwd="/p"', named)
+        self.assertIn('pane command="codex-zellij" name="LBM" cwd="/p" {', named)
+        self.assertEqual(self.name(named), named)
+
+    def test_proxy_pane_uses_the_marker_before_the_saved_session(self):
+        text = (
+            '        pane command="python3" cwd="data/proj" size="36%" {\n'
+            '            args "/x/claude-zellij-pty.py" "--wrapper" "/x/claude-zellij" "--marker" '
+            f'"{self.CLAUDE_MARKER}" "--" "claude" "--resume" "44444444-4444-4444-8444-444444444444"\n'
+            '        }\n'
+        )
+        self.assertIn('name="Paper \\"v2\\""', self.name(text))
+
+    def test_codex_resume_last_names_the_directory_latest(self):
+        text = (
+            'layout {\n'
+            '    cwd "/"\n'
+            '    tab {\n'
+            '        pane command="codex" cwd="data/proj" {\n'
+            '            args "resume" "--last"\n'
+            '        }\n'
+            '    }\n'
+            '}\n'
+        )
+        self.assertIn('pane command="codex" name="LBM" cwd="data/proj"', self.name(text))
+
+    def test_existing_names_and_unknown_panes_are_left_alone(self):
+        text = (
+            '        pane command="/x/claude-zellij" name="Mine" {\n'
+            f'            args "--zellij-marker" "{self.CLAUDE_MARKER}"\n'
+            '        }\n'
+            '        pane command="python3" name="Worker 0" {\n'
+            '            args "/x/ssh-zellij" "host"\n'
+            '        }\n'
+            '        pane command="/x/claude-zellij" {\n'
+            '            args "--zellij-marker" "55555555-5555-4555-8555-555555555555"\n'
+            '        }\n'
+            '        pane command="claude" {\n'
+            '            args "--continue"\n'
+            '        }\n'
+        )
+        self.assertEqual(self.name(text), text)
+
+    def test_generated_title_when_never_renamed(self):
+        project = self.home / '.claude/projects/-home-user-proj'
+        (project / f'{self.CLAUDE_SID}.jsonl').write_text(
+            '{"type":"ai-title","aiTitle":"Fix the solver","sessionId":"x"}\n'
+        )
+        text = ('        pane command="claude" {\n'
+                f'            args "--resume" "{self.CLAUDE_SID}"\n'
+                '        }\n')
+        self.assertIn('pane command="claude" name="Fix the solver" {', self.name(text))

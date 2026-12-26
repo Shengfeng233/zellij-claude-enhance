@@ -23,6 +23,12 @@ EXIT_WAIT = 2.0
 # Input held for a child that does not read (hung or stopped). Past this, new
 # input is dropped; Ctrl+Y is still recognized.
 MAX_PENDING_INPUT = 1 << 20
+# claude-zellij exports its pid here before it execs the proxy (same pid).
+# A proxy started any other way, typically a restored Zellij pane that
+# saved the proxy's own command line, did not get the wrapper's session
+# watcher and would replay a fixed "claude --resume <id>"; it re-execs the
+# wrapper instead, which resumes the marker's current session and watches it.
+WRAPPER_PID_ENV = "CLAUDE_ZELLIJ_PROXY_PID"
 
 # Zellij (0.46+) sends keys in the kitty keyboard protocol (CSI u) to a pane
 # whose program asked for it, so Ctrl+Y can arrive as ESC [ 121 ; 5 u instead
@@ -222,6 +228,8 @@ def clear_zellij_pane() -> None:
 
 def main() -> int:
     wrapper, marker, wrapper_args, child_cmd = parse_argv(sys.argv[1:])
+    if os.environ.pop(WRAPPER_PID_ENV, None) != str(os.getpid()) and os.access(wrapper, os.X_OK):
+        os.execv(wrapper, [wrapper, "--zellij-marker", marker, *wrapper_args])
 
     stdin_fd = sys.stdin.fileno()
     stdout_fd = sys.stdout.fileno()

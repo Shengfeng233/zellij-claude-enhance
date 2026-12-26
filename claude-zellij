@@ -199,6 +199,8 @@ launch_claude_with_hotkey() {
     local marker="$1"
     shift
     local wrapper_args=("$@")
+    # The proxy checks this to know it was started by us (exec keeps the pid).
+    export CLAUDE_ZELLIJ_PROXY_PID=$$
     exec "$HELPER_PATH" --wrapper "$0" --marker "$marker" ${wrapper_args[@]+"${wrapper_args[@]}"} -- "${CLAUDE_CMD[@]}"
 }
 

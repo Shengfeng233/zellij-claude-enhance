@@ -73,7 +73,7 @@ time.sleep(60)
 '''
 
 class RebootTests(unittest.TestCase):
-    def run_proxy(self, key, child=("sleep", "30"), before=b""):
+    def run_proxy(self, key, child=("sleep", "30"), before=b"", from_wrapper=True):
         with tempfile.TemporaryDirectory() as tmp:
             record = Path(tmp) / "wrapper-args"
             wrapper = Path(tmp) / "wrapper"
@@ -82,6 +82,8 @@ class RebootTests(unittest.TestCase):
             env = {k: v for k, v in os.environ.items() if not k.startswith("ZELLIJ")}
             pid, fd = pty.fork()
             if pid == 0:
+                if from_wrapper:  # what claude-zellij exports before its exec
+                    env["CLAUDE_ZELLIJ_PROXY_PID"] = str(os.getpid())
                 os.execve(
                     "/usr/bin/env",
                     ["env", "python3", str(TOOL), "--wrapper", str(wrapper), "--marker", "M",
@@ -123,6 +125,12 @@ class RebootTests(unittest.TestCase):
                 os.close(fd)
                 os.waitpid(pid, 0)
 
+    def test_proxy_not_started_by_the_wrapper_hands_over_to_it(self):
+        # A restored pane that saved the proxy's command line: no watcher was
+        # started for it, so it must not run the saved "claude --resume".
+        self.assertEqual(self.run_proxy(b"", from_wrapper=False),
+                         ["--zellij-marker", "M", "--model", "x"])
+
     def test_raw_ctrl_y_reboots(self):
         self.assertEqual(self.run_proxy(b"\x19"), ["--zellij-marker", "M", "--model", "x"])
 
@@ -149,6 +157,7 @@ class RebootTests(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if not k.startswith("ZELLIJ")}
         pid, fd = pty.fork()
         if pid == 0:
+            env["CLAUDE_ZELLIJ_PROXY_PID"] = str(os.getpid())
             os.execve("/usr/bin/env", ["env", "python3", str(TOOL), "--wrapper", "/bin/true",
                                        "--marker", "M", "--", sys.executable, "-c", DEAF_CHILD], env)
         try:
